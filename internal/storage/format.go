@@ -83,8 +83,11 @@ func Format(ctx context.Context, req FormatRequest, managedDevices map[string]st
 		if id, ok := managedDevices[d.UUID]; ok && d.UUID != "" {
 			return nil, fmt.Errorf("%s is used by managed mount %s; remove it first", d.Path, id)
 		}
-		if d.RaidMember && bd.Type == "disk" {
+		if d.RaidMember {
 			return nil, fmt.Errorf("%s is a RAID member; stop the array first", d.Path)
+		}
+		if d.ZFSMember || d.FSType == "LVM2_member" || d.FSType == "crypto_LUKS" {
+			return nil, fmt.Errorf("%s is in use by %s; release it first", d.Path, d.FSType)
 		}
 	}
 	fstype := strings.ToLower(req.FSType)

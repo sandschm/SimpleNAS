@@ -14,6 +14,7 @@ import (
 
 	"simplenas/internal/auth"
 	"simplenas/internal/config"
+	"simplenas/internal/samba"
 	"simplenas/internal/server"
 	"simplenas/internal/sysutil"
 	stls "simplenas/internal/tls"
@@ -174,6 +175,10 @@ func runInit(cfg *config.Config, logger *slog.Logger, args []string) {
 			logger.Debug("net setdomainsid", "err", err)
 		}
 	}
+	// smbd may have started before the LDAP credentials existed.
+	if err := samba.Restart(ctx); err != nil {
+		logger.Debug("samba restart", "err", err)
+	}
 	fmt.Println("✔ Samba configured for LDAP (ldapsam)")
 	if err := os.MkdirAll(cfg.LDAP.HomeBase, 0o755); err != nil {
 		logger.Warn("create home base", "err", err)
@@ -191,12 +196,17 @@ func ensureCerts(cfg *config.Config) {
 	if err != nil {
 		fatal(fmt.Errorf("create CA: %w", err))
 	}
-	srvChanged, err := stls.EnsureServerCert(cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile, cfg.HTTPS.CAFile, cfg.HTTPS.CAKey, stls.DefaultHosts(), false)
-	if err != nil {
-		fatal(fmt.Errorf("create server certificate: %w", err))
+	if _, err := stls.EnsureServerCert(cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile, cfg.HTTPS.CAFile, cfg.HTTPS.CAKey, stls.DefaultHosts(), false); err != nil {
+		fatal(fmt.Errorf("create web certificate: %w", err))
 	}
-	if caChanged || srvChanged || !sysutil.FileExists("/etc/ldap/ssl/server.crt") {
-		server.DeployLDAPCerts(context.Background(), cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile, cfg.HTTPS.CAFile)
+	// slapd gets its own certificate so that user-uploaded web certificates
+	// never affect LDAP clients.
+	ldapChanged, err := stls.EnsureServerCert(cfg.LDAP.CertFile, cfg.LDAP.KeyFile, cfg.HTTPS.CAFile, cfg.HTTPS.CAKey, stls.DefaultHosts(), false)
+	if err != nil {
+		fatal(fmt.Errorf("create LDAP certificate: %w", err))
+	}
+	if caChanged || ldapChanged || !sysutil.FileExists("/etc/ldap/ssl/server.crt") {
+		server.DeployLDAPCerts(context.Background(), cfg.LDAP.CertFile, cfg.LDAP.KeyFile, cfg.HTTPS.CAFile)
 	}
 }
 

@@ -107,10 +107,10 @@ Home-Verzeichnisse und Daten auf Laufwerken werden nie gelöscht.
 
 - **Verzeichnis**: `ou=users` und `ou=groups` unter der Basis-DN. Benutzer: `inetOrgPerson` + `posixAccount` + `shadowAccount` + `sambaSamAccount`; Gruppen: `posixGroup` + `sambaGroupMapping`. Eingebaute Gruppen: `nas-users` (alle, Domain Users), `nas-admins` (Web-UI-Admin, Domain Admins), `nas-sudo`, `nas-docker`. Samba nutzt das Verzeichnis als `passdb backend = ldapsam` über LDAPS; slapd erzwingt Verschlüsselung (`ssf=128`), Passwort-Hashes sind nur für den Admin-DN lesbar.
 - **Identitäten auf dem Pi**: SSSD liefert LDAP-Benutzer/Gruppen an NSS/PAM. `%nas-sudo` steht in `/etc/sudoers.d/simplenas`; dockerd nutzt `"group": "nas-docker"`.
-- **Freigaben**: Definitionen liegen in `/var/lib/simplenas/shares.json`; daraus werden `/etc/samba/smb.conf` (per `testparm` geprüft) und `/etc/exports.d/simplenas.exports` erzeugt. Pro Freigabe werden Besitzer `root:nas-users`, Modus `2770` und `setfacl`-Einträge (Standard- und Default-ACLs) gesetzt; auf FAT/exFAT/NTFS entfallen die POSIX-ACLs und Samba erzwingt die Rechte allein.
+- **Freigaben**: Definitionen liegen in `/var/lib/simplenas/shares.json`; daraus werden `/etc/samba/smb.conf` (per `testparm` geprüft) und `/etc/exports.d/simplenas.exports` erzeugt. Pro Freigabe werden Besitzer `root:root`, Modus `2770` und `setfacl`-Einträge (Zugriffs- und Default-ACLs) gesetzt; nur die in der Freigabe genannten Benutzer und Gruppen erhalten Rechte, die Eigentümergruppe keine. Auf FAT/exFAT/NTFS entfallen die POSIX-ACLs und Samba erzwingt die Rechte allein (dort haben lokal angemeldete Mitglieder von `nas-users` Dateisystemzugriff).
 - **Mounts**: `/var/lib/simplenas/mounts.json`; jeder Mount ist eine systemd-`.mount`-Unit (per UUID), NFS/CIFS zusätzlich als `.automount`. CIFS-Zugangsdaten liegen unter `/etc/simplenas/credentials/` (0600). ZFS-Pools werden über `zpool`/`zfs` verwaltet.
 - **RAID**: `mdadm --create` mit Metadaten 1.2 und internem Bitmap; Arrays werden in einem markierten Block in `/etc/mdadm/mdadm.conf` gepflegt.
-- **TLS**: eigene CA unter `/etc/simplenas/tls/`, Serverzertifikat mit allen Hostnamen/IPs; dasselbe Zertifikat nutzen Web-UI und slapd (Kopie unter `/etc/ldap/ssl/`). Eigene Zertifikate lassen sich hochladen.
+- **TLS**: eigene CA unter `/etc/simplenas/tls/`; Web-UI (`server.crt`) und slapd (`ldap.crt`, Kopie unter `/etc/ldap/ssl/`) haben getrennte Zertifikate mit allen Hostnamen/IPs. Hochgeladene eigene Zertifikate betreffen nur die Web-UI; der Dienst erneuert die selbst ausgestellten Zertifikate automatisch 30 Tage vor Ablauf.
 - **Web-Sitzungen**: Cookie (HttpOnly, SameSite=Strict) plus CSRF-Header, Login-Ratenbegrenzung, lokaler Notfall-Admin mit bcrypt-Hash in `config.yaml`.
 
 Wichtige Pfade: `/etc/simplenas/config.yaml` (Konfiguration), `/etc/simplenas/ldap.secret` (LDAP-Admin-Passwort), `/var/lib/simplenas/` (Freigaben/Mounts), `/var/log/simplenas-install.log`, `journalctl -u simplenas`.
@@ -128,6 +128,13 @@ cd web && VITE_API_TARGET=http://localhost:8080 npm run dev   # Hot-Reload gegen
 CLI des Binaries: `simplenas serve | init | render | certs | hash-password | version`.
 
 Tests ohne Pi: Loop-Devices (`losetup`) werden mit `SIMPLENAS_SHOW_LOOP=1` in der Laufwerksliste angezeigt, damit Formatieren, Mounts und RAID in einer VM geprüft werden können.
+
+## Sicherheitshinweise
+
+- Das LDAP-Verzeichnis (Benutzer, Gruppen, keine Passwort-Hashes) ist im LAN anonym lesbar, damit Clients ohne Bind-Konto funktionieren. Passwörter werden nur verschlüsselt (LDAPS/StartTLS) übertragen.
+- „Deaktiviert“ sperrt SMB, die Web-UI und die PAM-Anmeldung über SSSD (Zugriffsfilter auf die Login-Shell). Ein direkter LDAP-Bind mit dem alten Passwort bleibt technisch möglich.
+- Web-Administratoren (`nas-admins`) verwalten Freigaben, Laufwerke und Dienste; sie bekommen dadurch keine Shell-Rechte, aber effektiv weitreichenden Zugriff auf Daten.
+- Der Dateimanager liefert nur Bilder, Audio/Video, PDF und Text direkt im Browser aus; alles andere wird als Download ausgeliefert, damit hochgeladene HTML-Dateien nicht im Kontext der Oberfläche laufen.
 
 ## Bekannte Grenzen
 

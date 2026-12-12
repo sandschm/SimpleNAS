@@ -108,7 +108,7 @@ func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "service is not managed by SimpleNAS")
 		return
 	}
-	if err := system.ServiceAction(r.Context(), name, action); err != nil {
+	if err := system.ServiceAction(bg(r), name, action); err != nil {
 		fail(w, err)
 		return
 	}
@@ -202,7 +202,15 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.settingsView())
 }
 
-var netbiosRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,14}$`)
+var (
+	netbiosRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,14}$`)
+	serverRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.:-]{0,253}$`)
+)
+
+// shellQuote returns s as a single-quoted POSIX shell literal.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -276,11 +284,11 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		restart = true
 	}
 	if sambaChanged {
-		if err := s.shares.Apply(r.Context()); err != nil {
+		if err := s.shares.Apply(bg(r)); err != nil {
 			s.log.Warn("apply after settings", "err", err)
 		}
 		if old.Samba.Workgroup != s.cfg.Samba.Workgroup {
-			_ = samba.Restart(r.Context())
+			_ = samba.Restart(bg(r))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"settings": s.settingsView(), "restart_required": restart})
@@ -369,11 +377,13 @@ func (s *Server) handleTLSUpload(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "key file missing")
 		return
 	}
+	// Only the web UI uses uploaded certificates; slapd keeps its own
+	// certificate from the SimpleNAS CA so LDAP clients keep working.
 	if err := stls.Install(s.cfg.HTTPS.CertFile, s.cfg.HTTPS.KeyFile, certPEM, keyPEM); err != nil {
 		badRequest(w, err.Error())
 		return
 	}
-	if err := s.afterCertChange(r.Context()); err != nil {
+	if err := s.ReloadCert(); err != nil {
 		fail(w, err)
 		return
 	}
@@ -395,20 +405,59 @@ func (s *Server) handleTLSRegenerate(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if err := s.afterCertChange(r.Context()); err != nil {
+	if err := s.ReloadCert(); err != nil {
+		fail(w, err)
+		return
+	}
+	if _, err := s.RenewLDAPCert(bg(r), true); err != nil {
 		fail(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hosts": hosts})
 }
 
-// afterCertChange reloads the web certificate and hands the new pair to slapd.
-func (s *Server) afterCertChange(ctx context.Context) error {
-	if err := s.ReloadCert(); err != nil {
-		return err
+// RenewLDAPCert issues (or renews) slapd's certificate from the SimpleNAS
+// CA and deploys it. It returns true when slapd received a new pair.
+func (s *Server) RenewLDAPCert(ctx context.Context, force bool) (bool, error) {
+	changed, err := stls.EnsureServerCert(s.cfg.LDAP.CertFile, s.cfg.LDAP.KeyFile, s.cfg.HTTPS.CAFile, s.cfg.HTTPS.CAKey, stls.DefaultHosts(), force)
+	if err != nil {
+		return false, err
 	}
-	DeployLDAPCerts(ctx, s.cfg.HTTPS.CertFile, s.cfg.HTTPS.KeyFile, s.cfg.HTTPS.CAFile)
-	return nil
+	if changed || !sysutil.FileExists("/etc/ldap/ssl/server.crt") {
+		DeployLDAPCerts(ctx, s.cfg.LDAP.CertFile, s.cfg.LDAP.KeyFile, s.cfg.HTTPS.CAFile)
+		s.ldap.ResetTLS()
+	}
+	return changed, nil
+}
+
+// certRenewLoop renews certificates issued by the own CA before expiry.
+func (s *Server) certRenewLoop(ctx context.Context) {
+	run := func() {
+		if info, err := stls.Describe(s.cfg.HTTPS.CertFile); err == nil && info.SelfCA {
+			if changed, err := stls.EnsureServerCert(s.cfg.HTTPS.CertFile, s.cfg.HTTPS.KeyFile, s.cfg.HTTPS.CAFile, s.cfg.HTTPS.CAKey, stls.DefaultHosts(), false); err != nil {
+				s.log.Warn("renew web certificate", "err", err)
+			} else if changed {
+				s.log.Info("web certificate renewed")
+				_ = s.ReloadCert()
+			}
+		}
+		if changed, err := s.RenewLDAPCert(ctx, false); err != nil {
+			s.log.Warn("renew LDAP certificate", "err", err)
+		} else if changed {
+			s.log.Info("LDAP certificate renewed")
+		}
+	}
+	run()
+	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			run()
+		}
+	}
 }
 
 // DeployLDAPCerts copies the certificate pair to slapd's directory and
@@ -461,10 +510,15 @@ func (s *Server) handleJoinScript(w http.ResponseWriter, r *http.Request) {
 		server = ips[0]
 	}
 	if q := r.URL.Query().Get("server"); q != "" {
+		if !serverRe.MatchString(q) {
+			badRequest(w, "invalid server name")
+			return
+		}
 		server = q
 	}
-	vars := fmt.Sprintf("SERVER=%q\nBASE_DN=%q\nSUDO_GROUP=%q\nDOCKER_GROUP=%q\nCA_PEM=%q\n",
-		server, s.cfg.LDAP.BaseDN, s.cfg.LDAP.SudoGroup, s.cfg.LDAP.DockerGroup, string(ca))
+	vars := fmt.Sprintf("SERVER=%s\nBASE_DN=%s\nSUDO_GROUP=%s\nDOCKER_GROUP=%s\nCA_PEM=\"$(cat <<'__SIMPLENAS_CA__'\n%s\n__SIMPLENAS_CA__\n)\"\n",
+		shellQuote(server), shellQuote(s.cfg.LDAP.BaseDN), shellQuote(s.cfg.LDAP.SudoGroup), shellQuote(s.cfg.LDAP.DockerGroup),
+		strings.TrimSpace(string(ca)))
 	script := strings.Replace(joinScript, "#__SIMPLENAS_VARS__", vars, 1)
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="join-simplenas.sh"`)
@@ -503,7 +557,7 @@ func (s *Server) handleDockerContainers(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDockerAction(w http.ResponseWriter, r *http.Request) {
-	if err := s.docker.Action(r.Context(), r.PathValue("id"), r.PathValue("action")); err != nil {
+	if err := s.docker.Action(bg(r), r.PathValue("id"), r.PathValue("action")); err != nil {
 		fail(w, err)
 		return
 	}

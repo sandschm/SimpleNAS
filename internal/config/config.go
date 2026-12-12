@@ -51,6 +51,8 @@ type LDAPConfig struct {
 	AdminDN           string `yaml:"admin_dn"`
 	AdminPasswordFile string `yaml:"admin_password_file"`
 	CAFile            string `yaml:"ca_file"`
+	CertFile          string `yaml:"cert_file"`
+	KeyFile           string `yaml:"key_file"`
 	UsersOU           string `yaml:"users_ou"`
 	GroupsOU          string `yaml:"groups_ou"`
 	UIDMin            int    `yaml:"uid_min"`
@@ -130,6 +132,8 @@ func Default() *Config {
 			AdminDN:           "cn=admin,dc=simplenas,dc=lan",
 			AdminPasswordFile: "/etc/simplenas/ldap.secret",
 			CAFile:            "/etc/simplenas/tls/ca.crt",
+			CertFile:          "/etc/simplenas/tls/ldap.crt",
+			KeyFile:           "/etc/simplenas/tls/ldap.key",
 			UsersOU:           "ou=users",
 			GroupsOU:          "ou=groups",
 			UIDMin:            10000,

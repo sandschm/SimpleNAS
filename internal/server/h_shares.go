@@ -42,7 +42,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &spec) {
 		return
 	}
-	sh, err := s.shares.Create(r.Context(), spec)
+	sh, err := s.shares.Create(bg(r), spec)
 	if err != nil && sh == nil {
 		fail(w, err)
 		return
@@ -60,7 +60,7 @@ func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &spec) {
 		return
 	}
-	sh, err := s.shares.Update(r.Context(), r.PathValue("id"), spec)
+	sh, err := s.shares.Update(bg(r), r.PathValue("id"), spec)
 	if err != nil && sh == nil {
 		fail(w, err)
 		return
@@ -73,7 +73,7 @@ func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
-	if err := s.shares.Delete(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.shares.Delete(bg(r), r.PathValue("id")); err != nil {
 		fail(w, err)
 		return
 	}
@@ -81,7 +81,7 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleApplyShares(w http.ResponseWriter, r *http.Request) {
-	if err := s.shares.Apply(r.Context()); err != nil {
+	if err := s.shares.Apply(bg(r)); err != nil {
 		fail(w, err)
 		return
 	}

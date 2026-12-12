@@ -97,11 +97,11 @@ func Render(cfg *config.Config, shares []Share) string {
 	sort.Slice(sorted, func(i, j int) bool { return strings.ToLower(sorted[i].Name) < strings.ToLower(sorted[j].Name) })
 	for _, s := range sorted {
 		w("")
-		w("[%s]", s.Name)
+		w("[%s]", sanitize(s.Name))
 		if s.Comment != "" {
 			w("   comment = %s", sanitize(s.Comment))
 		}
-		w("   path = %s", s.Path)
+		w("   path = %s", sanitize(s.Path))
 		w("   browseable = %s", yesno(s.Browseable))
 		w("   read only = %s", yesno(!(s.GuestOK && s.GuestWrite)))
 		w("   guest ok = %s", yesno(s.GuestOK))
@@ -182,8 +182,19 @@ func groups(names []string) []string {
 	return out
 }
 
+// sanitize strips characters that would change the meaning of smb.conf
+// (newlines start new options, % starts a macro).
 func sanitize(s string) string {
-	return strings.NewReplacer("\n", " ", "\r", " ").Replace(s)
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r < 0x20 || r == 0x7f || r == '%':
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // Apply writes smb.conf (validated with testparm) and reloads smbd.

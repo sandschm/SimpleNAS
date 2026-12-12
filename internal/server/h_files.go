@@ -28,6 +28,20 @@ func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, entries)
 }
 
+// inlineSafe lists content types a browser may render inline without
+// executing script. Everything else is delivered as a download.
+func inlineSafe(ctype string) bool {
+	switch {
+	case strings.HasPrefix(ctype, "image/") && ctype != "image/svg+xml":
+		return true
+	case strings.HasPrefix(ctype, "video/"), strings.HasPrefix(ctype, "audio/"):
+		return true
+	case ctype == "application/pdf", ctype == "text/plain":
+		return true
+	}
+	return false
+}
+
 func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	p := principalFrom(r)
@@ -40,6 +54,9 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	if name == "." || name == "/" || name == "" {
 		name = "download"
 	}
+	// Never let user content run on our origin.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if st.IsDir() {
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.zip"; filename*=UTF-8''%s.zip`, asciiName(name), url.PathEscape(name)))
@@ -48,21 +65,27 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	f, info, err := s.files.Open(p, q.Get("root"), q.Get("path"))
+	f, root, info, err := s.files.Open(p, q.Get("root"), q.Get("path"))
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	defer root.Close()
 	defer f.Close()
-	ctype := mime.TypeByExtension(filepath.Ext(name))
-	if ctype == "" {
+	ctype := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
+	if i := strings.IndexByte(ctype, ';'); i > 0 {
+		ctype = ctype[:i]
+	}
+	disp := "attachment"
+	if q.Get("inline") == "1" && inlineSafe(ctype) {
+		disp = "inline"
+		if ctype == "text/plain" {
+			ctype = "text/plain; charset=utf-8"
+		}
+	} else {
 		ctype = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ctype)
-	disp := "attachment"
-	if q.Get("inline") == "1" {
-		disp = "inline"
-	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, disp, asciiName(name), url.PathEscape(name)))
 	http.ServeContent(w, r, name, info.ModTime(), f)
 }

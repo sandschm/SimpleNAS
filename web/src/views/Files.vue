@@ -44,7 +44,13 @@ watch(root, () => { path.value = ''; list() })
 const crumbs = computed(() => { const parts = path.value.split('/').filter(Boolean); return parts.map((p, i) => ({ name: p, path: parts.slice(0, i + 1).join('/') })) })
 const writable = computed(() => !!root.value?.writable)
 function join(a: string, b: string) { return a ? a + '/' + b : b }
-function open(e: any) { if (e.is_dir) { path.value = join(path.value, e.name); list() } else window.open(dlUrl(e.name, true), '_blank') }
+const previewable = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif', 'mp4', 'webm', 'mov', 'm4v', 'mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'pdf', 'txt', 'log', 'md']
+function open(e: any) {
+  if (e.is_dir) { path.value = join(path.value, e.name); list(); return }
+  const ext = e.name.split('.').pop()?.toLowerCase() || ''
+  if (previewable.includes(ext)) window.open(dlUrl(e.name, true), '_blank')
+  else location.href = dlUrl(e.name)
+}
 function dlUrl(name: string, inline = false) { return api.url(`/files/download?root=${encodeURIComponent(root.value.id)}&path=${encodeURIComponent(join(path.value, name))}${inline ? '&inline=1' : ''}`) }
 function toggle(name: string) { const s = new Set(selected.value); s.has(name) ? s.delete(name) : s.add(name); selected.value = s }
 function toggleAll() { selected.value = selected.value.size === entries.value.length ? new Set() : new Set(entries.value.map((e) => e.name)) }

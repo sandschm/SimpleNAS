@@ -1,5 +1,7 @@
 // Package files implements the web file manager on top of shares and
-// home directories.
+// home directories. All filesystem access goes through os.Root so that
+// symlinks can never lead outside the selected root, even if they are
+// swapped between check and use.
 package files
 
 import (
@@ -7,11 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"simplenas/internal/auth"
 	"simplenas/internal/shares"
@@ -59,7 +62,9 @@ func (s *Service) Roots(p auth.Principal) ([]Root, error) {
 	}
 	var roots []Root
 	if p.Home != "" && !p.Local {
-		roots = append(roots, Root{ID: "home", Name: "Home (" + p.Username + ")", Path: p.Home, Writable: true, Kind: "home"})
+		if st, err := os.Stat(p.Home); err == nil && st.IsDir() {
+			roots = append(roots, Root{ID: "home", Name: "Home (" + p.Username + ")", Path: p.Home, Writable: true, Kind: "home"})
+		}
 	}
 	for _, sh := range list {
 		if !sh.Enabled || !sh.Exists {
@@ -99,64 +104,69 @@ func (s *Service) root(p auth.Principal, id string) (Root, error) {
 	return Root{}, ErrForbidden
 }
 
-// Resolve maps (root, relative path) to an absolute path inside the root.
-func (s *Service) Resolve(p auth.Principal, rootID, rel string) (string, Root, error) {
-	r, err := s.root(p, rootID)
-	if err != nil {
-		return "", r, err
-	}
-	abs, err := join(r.Path, rel)
-	if err != nil {
-		return "", r, err
-	}
-	return abs, r, nil
+// cleanRel normalises a user supplied relative path: ".." components can
+// never climb above the root (they are clamped), absolute paths are made
+// relative, and the result uses forward slashes.
+func cleanRel(rel string) string {
+	rel = strings.ReplaceAll(rel, "\\", "/")
+	c := path.Clean("/" + rel)
+	return strings.TrimPrefix(c, "/")
 }
 
-// join safely joins rel onto base, refusing escapes (including symlinks).
-func join(base, rel string) (string, error) {
-	rel = strings.TrimPrefix(filepath.Clean("/"+rel), "/")
-	abs := filepath.Join(base, rel)
-	if abs != base && !strings.HasPrefix(abs, base+string(filepath.Separator)) {
-		return "", ErrBadPath
-	}
-	// Resolve symlinks of the existing part and verify it stays inside.
-	check := abs
-	for {
-		if _, err := os.Lstat(check); err == nil {
-			break
-		}
-		parent := filepath.Dir(check)
-		if parent == check {
-			break
-		}
-		check = parent
-	}
-	realBase, err := filepath.EvalSymlinks(base)
+// open returns an os.Root for the given root id plus the cleaned relative
+// path. The caller must Close the root.
+func (s *Service) open(p auth.Principal, rootID, rel string, write bool) (*os.Root, Root, string, error) {
+	r, err := s.root(p, rootID)
 	if err != nil {
-		return "", err
+		return nil, r, "", err
 	}
-	realCheck, err := filepath.EvalSymlinks(check)
+	if write && !r.Writable {
+		return nil, r, "", ErrForbidden
+	}
+	root, err := os.OpenRoot(r.Path)
 	if err != nil {
-		return "", err
+		return nil, r, "", mapErr(err)
 	}
-	if realCheck != realBase && !strings.HasPrefix(realCheck, realBase+string(filepath.Separator)) {
-		return "", ErrBadPath
+	return root, r, cleanRel(rel), nil
+}
+
+func mapErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrNotExist):
+		return ErrNotFound
+	case errors.Is(err, fs.ErrPermission):
+		return ErrForbidden
 	}
-	return abs, nil
+	var pe *os.PathError
+	if errors.As(err, &pe) && strings.Contains(pe.Err.Error(), "escapes from parent") {
+		return ErrBadPath
+	}
+	return err
+}
+
+func chownFor(root *os.Root, p auth.Principal, rel string) {
+	if p.Local || p.UID <= 0 {
+		return
+	}
+	_ = root.Lchown(rel, p.UID, -1)
 }
 
 // List returns directory entries.
 func (s *Service) List(p auth.Principal, rootID, rel string) ([]Entry, error) {
-	abs, _, err := s.Resolve(p, rootID, rel)
+	root, _, rel, err := s.open(p, rootID, rel, false)
 	if err != nil {
 		return nil, err
 	}
-	des, err := os.ReadDir(abs)
+	defer root.Close()
+	dir := "."
+	if rel != "" {
+		dir = rel
+	}
+	des, err := fs.ReadDir(root.FS(), dir)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, ErrNotFound
-		}
-		return nil, err
+		return nil, mapErr(err)
 	}
 	out := make([]Entry, 0, len(des))
 	for _, de := range des {
@@ -167,7 +177,8 @@ func (s *Service) List(p auth.Principal, rootID, rel string) ([]Entry, error) {
 		e := Entry{Name: de.Name(), IsDir: de.IsDir(), Size: info.Size(), ModTime: info.ModTime().Unix(), Mode: info.Mode().Perm().String()}
 		if info.Mode()&os.ModeSymlink != 0 {
 			e.Link = true
-			if st, err := os.Stat(filepath.Join(abs, de.Name())); err == nil {
+			// Stat through the root: a link pointing outside is reported as broken.
+			if st, err := root.Stat(path.Join(rel, de.Name())); err == nil {
 				e.IsDir = st.IsDir()
 				e.Size = st.Size()
 			}
@@ -183,136 +194,145 @@ func (s *Service) List(p auth.Principal, rootID, rel string) ([]Entry, error) {
 	return out, nil
 }
 
-func (s *Service) writable(p auth.Principal, rootID, rel string) (string, error) {
-	abs, r, err := s.Resolve(p, rootID, rel)
-	if err != nil {
-		return "", err
-	}
-	if !r.Writable {
-		return "", ErrForbidden
-	}
-	return abs, nil
-}
-
-func chownFor(p auth.Principal, path string) {
-	if p.Local || p.UID <= 0 {
-		return
-	}
-	_ = os.Lchown(path, p.UID, -1)
-}
-
 // Mkdir creates a directory.
 func (s *Service) Mkdir(p auth.Principal, rootID, rel string) error {
-	abs, err := s.writable(p, rootID, rel)
+	root, _, rel, err := s.open(p, rootID, rel, true)
 	if err != nil {
 		return err
 	}
-	if err := os.Mkdir(abs, 0o2770); err != nil {
-		return err
+	defer root.Close()
+	if rel == "" {
+		return ErrBadPath
 	}
-	chownFor(p, abs)
+	if err := root.Mkdir(rel, 0o770|os.ModeSetgid); err != nil {
+		return mapErr(err)
+	}
+	chownFor(root, p, rel)
 	return nil
 }
 
 // Rename moves an entry within the same root.
 func (s *Service) Rename(p auth.Principal, rootID, from, to string) error {
-	src, err := s.writable(p, rootID, from)
+	root, _, from, err := s.open(p, rootID, from, true)
 	if err != nil {
 		return err
 	}
-	dst, err := s.writable(p, rootID, to)
-	if err != nil {
-		return err
-	}
-	if _, r, _ := s.Resolve(p, rootID, ""); src == r.Path || dst == r.Path {
+	defer root.Close()
+	to = cleanRel(to)
+	if from == "" || to == "" {
 		return ErrBadPath
 	}
-	if _, err := os.Lstat(dst); err == nil {
-		return fmt.Errorf("%s already exists", filepath.Base(dst))
+	if _, err := root.Lstat(to); err == nil {
+		return fmt.Errorf("%s already exists", path.Base(to))
 	}
-	return os.Rename(src, dst)
+	return mapErr(root.Rename(from, to))
 }
 
 // Delete removes a file or directory tree.
 func (s *Service) Delete(p auth.Principal, rootID, rel string) error {
-	abs, err := s.writable(p, rootID, rel)
+	root, _, rel, err := s.open(p, rootID, rel, true)
 	if err != nil {
 		return err
 	}
-	if _, r, _ := s.Resolve(p, rootID, ""); abs == r.Path {
+	defer root.Close()
+	if rel == "" {
 		return ErrBadPath
 	}
-	return os.RemoveAll(abs)
+	return mapErr(root.RemoveAll(rel))
 }
 
 // Upload stores a file from r at rel/name, replacing an existing file.
 func (s *Service) Upload(p auth.Principal, rootID, rel, name string, r io.Reader) (int64, error) {
-	name = filepath.Base(name)
-	if name == "." || name == "/" || name == "" {
+	name = path.Base(strings.ReplaceAll(name, "\\", "/"))
+	if name == "." || name == "/" || name == "" || name == ".." {
 		return 0, ErrBadPath
 	}
-	abs, err := s.writable(p, rootID, filepath.Join(rel, name))
+	root, _, rel, err := s.open(p, rootID, rel, true)
 	if err != nil {
 		return 0, err
 	}
-	dir := filepath.Dir(abs)
-	tmp, err := os.CreateTemp(dir, ".upload-*")
+	defer root.Close()
+	target := path.Join(rel, name)
+	tmpName := path.Join(rel, ".upload-"+name+".part")
+	f, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|os.O_EXCL, 0o660)
 	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return 0, fmt.Errorf("an upload of %s is already in progress", name)
+		}
+		return 0, mapErr(err)
+	}
+	n, err := io.Copy(f, r)
+	cerr := f.Close()
+	if err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = root.Remove(tmpName)
 		return 0, err
 	}
-	n, err := io.Copy(tmp, r)
-	tmp.Close()
-	if err != nil {
-		os.Remove(tmp.Name())
-		return 0, err
-	}
-	_ = os.Chmod(tmp.Name(), 0o660)
-	chownFor(p, tmp.Name())
-	if err := os.Rename(tmp.Name(), abs); err != nil {
-		os.Remove(tmp.Name())
-		return 0, err
+	chownFor(root, p, tmpName)
+	if err := root.Rename(tmpName, target); err != nil {
+		_ = root.Remove(tmpName)
+		return 0, mapErr(err)
 	}
 	return n, nil
 }
 
-// Open returns a file for download.
-func (s *Service) Open(p auth.Principal, rootID, rel string) (*os.File, os.FileInfo, error) {
-	abs, _, err := s.Resolve(p, rootID, rel)
+// Open returns a file for download. The caller closes both.
+func (s *Service) Open(p auth.Principal, rootID, rel string) (*os.File, *os.Root, os.FileInfo, error) {
+	root, _, rel, err := s.open(p, rootID, rel, false)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	f, err := os.Open(abs)
+	if rel == "" {
+		root.Close()
+		return nil, nil, nil, ErrBadPath
+	}
+	f, err := root.Open(rel)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil, ErrNotFound
-		}
-		return nil, nil, err
+		root.Close()
+		return nil, nil, nil, mapErr(err)
 	}
 	st, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, nil, err
+		root.Close()
+		return nil, nil, nil, err
 	}
-	return f, st, nil
+	return f, root, st, nil
 }
 
 // Zip streams a directory as a zip archive.
 func (s *Service) Zip(p auth.Principal, rootID, rel string, w io.Writer) error {
-	abs, _, err := s.Resolve(p, rootID, rel)
+	root, r, rel, err := s.open(p, rootID, rel, false)
 	if err != nil {
 		return err
 	}
+	defer root.Close()
+	start := "."
+	base := filepath.Base(r.Path)
+	if rel != "" {
+		start = rel
+		base = path.Base(rel)
+	}
 	zw := zip.NewWriter(w)
 	defer zw.Close()
-	base := filepath.Base(abs)
-	return filepath.Walk(abs, func(path string, info os.FileInfo, err error) error {
+	rfs := root.FS()
+	return fs.WalkDir(rfs, start, func(pth string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil // skip unreadable
+			return nil // skip unreadable entries
 		}
-		relp, _ := filepath.Rel(abs, path)
-		name := filepath.ToSlash(filepath.Join(base, relp))
-		if info.IsDir() {
-			if relp == "." {
+		relp := strings.TrimPrefix(strings.TrimPrefix(pth, start), "/")
+		name := base
+		if relp != "" {
+			name = base + "/" + relp
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if pth == start {
 				return nil
 			}
 			_, err := zw.Create(name + "/")
@@ -332,7 +352,7 @@ func (s *Service) Zip(p auth.Principal, rootID, rel string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
-		f, err := os.Open(path)
+		f, err := rfs.Open(pth)
 		if err != nil {
 			return nil
 		}
@@ -344,19 +364,17 @@ func (s *Service) Zip(p auth.Principal, rootID, rel string, w io.Writer) error {
 
 // Stat returns info for a path.
 func (s *Service) Stat(p auth.Principal, rootID, rel string) (os.FileInfo, error) {
-	abs, _, err := s.Resolve(p, rootID, rel)
+	root, _, rel, err := s.open(p, rootID, rel, false)
 	if err != nil {
 		return nil, err
 	}
-	st, err := os.Stat(abs)
+	defer root.Close()
+	if rel == "" {
+		rel = "."
+	}
+	st, err := root.Stat(rel)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, ErrNotFound
-		}
-		return nil, err
+		return nil, mapErr(err)
 	}
 	return st, nil
 }
-
-// Now is exposed for tests.
-var Now = time.Now

@@ -122,9 +122,10 @@ func (s *Service) validate(spec *Spec, list []*Share, selfID string) error {
 		}
 	}
 	spec.Path = filepath.Clean(strings.TrimSpace(spec.Path))
-	if !filepath.IsAbs(spec.Path) || !PathAllowed(spec.Path) {
+	if !filepath.IsAbs(spec.Path) || !PathAllowed(spec.Path, s.cfg.LDAP.HomeBase, s.cfg.Storage.MountBase) {
 		return ErrBadPath
 	}
+	spec.Comment = cleanText(spec.Comment)
 	if len(spec.ACL) > 0 && s.ldap != nil {
 		users, err := s.ldap.ListUsers()
 		if err != nil {
@@ -203,7 +204,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*Share, error) {
 		if !spec.CreateDir {
 			return nil, fmt.Errorf("directory %s does not exist", spec.Path)
 		}
-		if err := os.MkdirAll(spec.Path, 0o2770); err != nil {
+		if err := os.MkdirAll(spec.Path, 0o770|os.ModeSetgid); err != nil {
 			return nil, err
 		}
 	} else if !st.IsDir() {
@@ -223,8 +224,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*Share, error) {
 	if err := s.save(list); err != nil {
 		return nil, err
 	}
-	s.applyPermissions(ctx, sh, spec.ApplyACL)
-	err = s.apply(ctx, list)
+	err = joinErr(s.applyPermissions(ctx, sh, spec.ApplyACL), s.apply(ctx, list))
 	s.enrich(sh)
 	return sh, err
 }
@@ -253,7 +253,7 @@ func (s *Service) Update(ctx context.Context, id string, spec Spec) (*Share, err
 		if !spec.CreateDir {
 			return nil, fmt.Errorf("directory %s does not exist", spec.Path)
 		}
-		if err := os.MkdirAll(spec.Path, 0o2770); err != nil {
+		if err := os.MkdirAll(spec.Path, 0o770|os.ModeSetgid); err != nil {
 			return nil, err
 		}
 	} else if !st.IsDir() {
@@ -272,10 +272,22 @@ func (s *Service) Update(ctx context.Context, id string, spec Spec) (*Share, err
 	if err := s.save(list); err != nil {
 		return nil, err
 	}
-	s.applyPermissions(ctx, sh, spec.ApplyACL)
-	err = s.apply(ctx, list)
+	err = joinErr(s.applyPermissions(ctx, sh, spec.ApplyACL), s.apply(ctx, list))
 	s.enrich(sh)
 	return sh, err
+}
+
+func joinErr(errs ...error) error {
+	var msgs []string
+	for _, e := range errs {
+		if e != nil {
+			msgs = append(msgs, e.Error())
+		}
+	}
+	if len(msgs) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(msgs, "; "))
 }
 
 // Delete removes a share definition. Data is never deleted.
@@ -404,59 +416,113 @@ func (s *Service) apply(ctx context.Context, list []*Share) error {
 }
 
 // applyPermissions sets ownership, mode and POSIX ACLs on the share root.
-func (s *Service) applyPermissions(ctx context.Context, sh *Share, recursive bool) {
+// Only named ACL entries grant access: the owning group carries no rights,
+// so users that are not listed get nothing even via NFS or local login.
+func (s *Service) applyPermissions(ctx context.Context, sh *Share, recursive bool) error {
 	mi, ok := storage.MountOf(sh.Path)
 	if !ok || !storage.SupportsPosixACL(mi.FSType) {
-		return
+		return nil
 	}
-	gid := s.usersGID()
-	_, _ = sysutil.Run(ctx, "chown", fmt.Sprintf("root:%d", gid), sh.Path)
-	_ = os.Chmod(sh.Path, 0o2770)
+	if _, err := sysutil.Run(ctx, "chown", "root:root", sh.Path); err != nil {
+		return err
+	}
+	if err := os.Chmod(sh.Path, 0o770|os.ModeSetgid); err != nil {
+		return err
+	}
 	if !sysutil.CommandExists("setfacl") {
-		return
+		return errors.New("setfacl is not installed (package acl)")
 	}
-	var spec []string
-	add := func(prefix, kind, name, perm string) {
-		spec = append(spec, fmt.Sprintf("%s%s:%s:%s", prefix, kind, name, perm))
+	var access, defaults []string
+	add := func(kind, name, perm string) {
+		access = append(access, fmt.Sprintf("%s:%s:%s", kind, name, perm))
+		defaults = append(defaults, fmt.Sprintf("d:%s:%s:%s", kind, name, perm))
 	}
-	for _, prefix := range []string{"", "d:"} {
-		add(prefix, "u", "", "rwx")
-		add(prefix, "g", "", "rwx")
-		add(prefix, "o", "", "---")
+	add("u", "", "rwx")
+	add("g", "", "---")
+	add("o", "", "---")
+	for _, e := range sh.ACL {
+		kind, name := e.Kind()
+		perm := "r-X"
+		if e.Access == ReadWrite {
+			perm = "rwX"
+		}
+		switch kind {
+		case "user":
+			add("u", name, perm)
+		case "group":
+			add("g", name, perm)
+		}
+	}
+	if sh.GuestOK {
+		perm := "r-X"
+		if sh.GuestAccess == ReadWrite {
+			perm = "rwX"
+		}
+		add("u", "nobody", perm)
+	}
+	add("m", "", "rwx")
+	spec := strings.Join(append(access, defaults...), ",")
+	// Replace the ACL of the share root atomically.
+	if _, err := sysutil.Run(ctx, "setfacl", "--set", spec, sh.Path); err != nil {
+		return fmt.Errorf("set permissions: %w", err)
+	}
+	if recursive {
+		ctx2, cancel := context.WithTimeout(ctx, 2*time.Hour)
+		defer cancel()
+		if _, err := sysutil.Run(ctx2, "setfacl", "-R", "-b", sh.Path); err != nil {
+			return fmt.Errorf("reset permissions recursively: %w", err)
+		}
+		if _, err := sysutil.Run(ctx2, "setfacl", "-R", "-m", spec, sh.Path); err != nil {
+			return fmt.Errorf("apply permissions recursively: %w", err)
+		}
+	}
+	return nil
+}
+
+// RemoveSubject deletes ACL entries of a deleted user or group from all
+// shares and re-applies the configuration.
+func (s *Service) RemoveSubject(ctx context.Context, subject string) error {
+	unlock := s.store.Lock(docName)
+	defer unlock()
+	list, err := s.load()
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, sh := range list {
+		kept := sh.ACL[:0]
 		for _, e := range sh.ACL {
-			kind, name := e.Kind()
-			perm := "r-X"
-			if e.Access == ReadWrite {
-				perm = "rwX"
+			if e.Subject == subject {
+				changed = true
+				continue
 			}
-			switch kind {
-			case "user":
-				add(prefix, "u", name, perm)
-			case "group":
-				add(prefix, "g", name, perm)
-			}
+			kept = append(kept, e)
 		}
-		if sh.GuestOK {
-			perm := "r-X"
-			if sh.GuestAccess == ReadWrite {
-				perm = "rwX"
-			}
-			add(prefix, "u", "nobody", perm)
+		sh.ACL = kept
+	}
+	if !changed {
+		return nil
+	}
+	if err := s.save(list); err != nil {
+		return err
+	}
+	for _, sh := range list {
+		_ = s.applyPermissions(ctx, sh, false)
+	}
+	return s.apply(ctx, list)
+}
+
+func cleanText(t string) string {
+	t = strings.TrimSpace(t)
+	var b strings.Builder
+	for _, r := range t {
+		if r < 0x20 || r == 0x7f || r == '%' {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
 		}
-		add(prefix, "m", "", "rwx")
 	}
-	args := []string{"-b"}
-	if recursive {
-		args = []string{"-R", "-b"}
-	}
-	args = append(args, sh.Path)
-	_, _ = sysutil.Run(ctx, "setfacl", args...)
-	args = []string{"-m", strings.Join(spec, ",")}
-	if recursive {
-		args = append([]string{"-R"}, args...)
-	}
-	args = append(args, sh.Path)
-	_, _ = sysutil.Run(ctx, "setfacl", args...)
+	return strings.TrimSpace(b.String())
 }
 
 // ConnectInfo lists how clients reach a share.

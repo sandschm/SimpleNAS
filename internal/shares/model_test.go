@@ -16,13 +16,14 @@ func TestValidName(t *testing.T) {
 }
 
 func TestPathAllowed(t *testing.T) {
-	for _, ok := range []string{"/srv/data", "/media/simplenas/x", "/home/shared", "/mnt/usb", "/data"} {
-		if !PathAllowed(ok) {
+	for _, ok := range []string{"/srv/data", "/media/simplenas/x", "/home/shared", "/mnt/usb", "/data/photos"} {
+		if !PathAllowed(ok, "/srv/homes", "/media/simplenas") {
 			t.Errorf("%q should be allowed", ok)
 		}
 	}
-	for _, bad := range []string{"/", "/etc", "/etc/samba", "/usr/share", "/var/lib/simplenas", "relative", "/root"} {
-		if PathAllowed(bad) {
+	for _, bad := range []string{"/", "/etc", "/etc/samba", "/usr/share", "/var/lib/simplenas", "relative", "/root", "/var", "/home", "/srv", "/data",
+		"/srv/homes", "/media/simplenas", "/srv/x\ny", "/srv/%U"} {
+		if PathAllowed(bad, "/srv/homes", "/media/simplenas") {
 			t.Errorf("%q should be forbidden", bad)
 		}
 	}

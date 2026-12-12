@@ -25,7 +25,7 @@ const (
 
 type ctxKey int
 
-const principalKey ctxKey = 1
+const sessionKey ctxKey = 1
 
 type apiError struct {
 	Error string `json:"error"`
@@ -97,9 +97,22 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+func sessionFrom(r *http.Request) *auth.Session {
+	s, _ := r.Context().Value(sessionKey).(*auth.Session)
+	return s
+}
+
 func principalFrom(r *http.Request) auth.Principal {
-	p, _ := r.Context().Value(principalKey).(auth.Principal)
-	return p
+	if s := sessionFrom(r); s != nil {
+		return s.Principal
+	}
+	return auth.Principal{}
+}
+
+// bg returns a context for operations that must finish even when the
+// browser disconnects (formatting, mounting, config rewrites).
+func bg(r *http.Request) context.Context {
+	return context.WithoutCancel(r.Context())
 }
 
 func clientIP(r *http.Request) string {
@@ -134,7 +147,7 @@ func (s *Server) requireAuth(admin bool, next http.HandlerFunc) http.HandlerFunc
 			writeError(w, http.StatusForbidden, "admin_required", "administrator rights required")
 			return
 		}
-		ctx := context.WithValue(r.Context(), principalKey, sess.Principal)
+		ctx := context.WithValue(r.Context(), sessionKey, sess)
 		next(w, r.WithContext(ctx))
 	}
 }

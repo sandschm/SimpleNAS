@@ -312,6 +312,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if len(servers) == 0 {
 		return errors.New("neither http nor https enabled")
 	}
+	go s.certRenewLoop(ctx)
 	var runErr error
 	select {
 	case <-ctx.Done():

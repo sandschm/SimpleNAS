@@ -155,9 +155,7 @@ func (m *Manager) Login(username, password, ip string) (*Session, error) {
 	}
 	p, err := m.authenticate(username, password)
 	if err != nil {
-		if !errors.Is(err, ErrDisabled) {
-			m.recordFailure(ip)
-		}
+		m.recordFailure(ip)
 		return nil, err
 	}
 	m.clearFailures(ip)

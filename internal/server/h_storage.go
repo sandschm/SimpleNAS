@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"simplenas/internal/raid"
+	"simplenas/internal/shares"
 	"simplenas/internal/storage"
 )
 
@@ -72,17 +73,28 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		if p == "/" {
-			switch e.Name() {
-			case "proc", "sys", "dev", "run", "boot", "etc", "usr", "bin", "sbin", "lib", "lib64", "snap", "lost+found":
-				continue
-			}
+		full := filepath.Join(p, e.Name())
+		if !browsable(full) {
+			continue
 		}
-		dirs = append(dirs, dir{Name: e.Name(), Path: filepath.Join(p, e.Name())})
+		dirs = append(dirs, dir{Name: e.Name(), Path: full})
 	}
 	sort.Slice(dirs, func(i, j int) bool { return strings.ToLower(dirs[i].Name) < strings.ToLower(dirs[j].Name) })
 	parent := filepath.Dir(p)
 	writeJSON(w, http.StatusOK, map[string]any{"path": p, "parent": parent, "dirs": dirs})
+}
+
+// browsable hides system locations from the path picker (top-level
+// directories stay visible so that their children can be reached).
+func browsable(p string) bool {
+	if strings.Count(p, "/") == 1 {
+		switch p {
+		case "/proc", "/sys", "/dev", "/run", "/boot", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/snap", "/lost+found", "/root", "/tmp":
+			return false
+		}
+		return true
+	}
+	return shares.PathAllowed(p)
 }
 
 func (s *Server) handleListMounts(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +111,7 @@ func (s *Server) handleCreateMount(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	mt, err := s.mounts.Create(r.Context(), req)
+	mt, err := s.mounts.Create(bg(r), req)
 	if err != nil {
 		fail(w, err)
 		return
@@ -121,26 +133,34 @@ func (s *Server) handleRemoveMount(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	ctx := bg(r)
 	removedShares := []string{}
-	if len(affected) > 0 {
-		if q.Get("remove_shares") != "1" && q.Get("remove_shares") != "true" {
-			names := make([]string, 0, len(affected))
-			for _, sh := range affected {
-				names = append(names, sh.Name)
-			}
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error": "mount is used by shares", "code": "shares_in_use", "shares": names,
-			})
+	if len(affected) > 0 && q.Get("remove_shares") != "1" && q.Get("remove_shares") != "true" {
+		names := make([]string, 0, len(affected))
+		for _, sh := range affected {
+			names = append(names, sh.Name)
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "mount is used by shares", "code": "shares_in_use", "shares": names,
+		})
+		return
+	}
+	// Unmount first: if that fails (busy), the share definitions stay intact.
+	if mt.Mounted {
+		if err := s.mounts.Deactivate(ctx, id); err != nil {
+			fail(w, err)
 			return
 		}
-		removedShares, err = s.shares.DeleteByMount(r.Context(), mt.ID, mt.MountPoint)
+	}
+	if len(affected) > 0 {
+		removedShares, err = s.shares.DeleteByMount(ctx, mt.ID, mt.MountPoint)
 		if err != nil {
 			fail(w, err)
 			return
 		}
 	}
 	export := q.Get("export") == "1" || q.Get("export") == "true"
-	removed, err := s.mounts.Remove(r.Context(), id, export)
+	removed, err := s.mounts.Remove(ctx, id, export)
 	if err != nil {
 		fail(w, err)
 		return
@@ -149,7 +169,7 @@ func (s *Server) handleRemoveMount(w http.ResponseWriter, r *http.Request) {
 	if q.Get("eject") == "1" || q.Get("eject") == "true" {
 		disk := parentDisk(r, removed.Device)
 		if disk != "" {
-			if err := storage.Eject(r.Context(), disk); err != nil {
+			if err := storage.Eject(ctx, disk); err != nil {
 				resp["eject_error"] = err.Error()
 			} else {
 				resp["ejected"] = disk
@@ -187,7 +207,7 @@ func parentDisk(r *http.Request, dev string) string {
 }
 
 func (s *Server) handleActivateMount(w http.ResponseWriter, r *http.Request) {
-	if err := s.mounts.Activate(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.mounts.Activate(bg(r), r.PathValue("id")); err != nil {
 		fail(w, err)
 		return
 	}
@@ -196,7 +216,7 @@ func (s *Server) handleActivateMount(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeactivateMount(w http.ResponseWriter, r *http.Request) {
-	if err := s.mounts.Deactivate(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.mounts.Deactivate(bg(r), r.PathValue("id")); err != nil {
 		fail(w, err)
 		return
 	}
@@ -220,7 +240,7 @@ func (s *Server) handleFormat(w http.ResponseWriter, r *http.Request) {
 			managed[strings.TrimPrefix(m.Source, "UUID=")] = m.Name
 		}
 	}
-	res, err := storage.Format(r.Context(), req, managed)
+	res, err := storage.Format(bg(r), req, managed)
 	if err != nil {
 		fail(w, err)
 		return
@@ -236,7 +256,7 @@ func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	if err := storage.Eject(r.Context(), req.Device); err != nil {
+	if err := storage.Eject(bg(r), req.Device); err != nil {
 		fail(w, err)
 		return
 	}
@@ -265,7 +285,7 @@ func (s *Server) handleCreateRaid(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	a, err := raid.Create(r.Context(), req, s.cfg.Storage.MdadmConf)
+	a, err := raid.Create(bg(r), req, s.cfg.Storage.MdadmConf)
 	if err != nil {
 		fail(w, err)
 		return
@@ -277,7 +297,7 @@ func (s *Server) handleCreateRaid(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStopRaid(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	zero := r.URL.Query().Get("zero") == "1" || r.URL.Query().Get("zero") == "true"
-	if err := raid.Stop(r.Context(), "/dev/"+strings.TrimPrefix(name, "/dev/"), zero, s.cfg.Storage.MdadmConf); err != nil {
+	if err := raid.Stop(bg(r), "/dev/"+strings.TrimPrefix(name, "/dev/"), zero, s.cfg.Storage.MdadmConf); err != nil {
 		fail(w, err)
 		return
 	}
@@ -304,7 +324,7 @@ func (s *Server) handleZFSImport(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	if err := storage.ZFSImport(r.Context(), req.Pool); err != nil {
+	if err := storage.ZFSImport(bg(r), req.Pool); err != nil {
 		fail(w, err)
 		return
 	}

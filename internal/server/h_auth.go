@@ -46,8 +46,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	c, _ := r.Cookie(sessionCookie)
-	sess, _ := s.auth.Get(c.Value)
+	sess := sessionFrom(r)
+	if sess == nil {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "session expired")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": sess.Principal, "csrf": sess.CSRF})
 }
 

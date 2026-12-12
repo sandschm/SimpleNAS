@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -63,6 +64,44 @@ type MountRequest struct {
 	Options  string `json:"options,omitempty"`  // extra options
 	ReadOnly bool   `json:"read_only"`
 	Pool     string `json:"pool,omitempty"` // zfs
+}
+
+var (
+	optionsRe = regexp.MustCompile(`^[A-Za-z0-9_=,.:/@+-]*$`)
+	hostRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,253}$`)
+	nameRe    = regexp.MustCompile(`^[A-Za-z0-9 _.-]{0,64}$`)
+)
+
+func hasControl(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// validate rejects values that could break generated units or credential files.
+func (r MountRequest) validate() error {
+	if !nameRe.MatchString(r.Name) {
+		return errors.New("invalid mount name")
+	}
+	if !optionsRe.MatchString(r.Options) {
+		return errors.New("invalid mount options")
+	}
+	if r.Server != "" && !hostRe.MatchString(r.Server) {
+		return errors.New("invalid server name")
+	}
+	if hasControl(r.Path) || strings.ContainsAny(r.Path, "\\ ") && r.Kind == KindNFS {
+		return errors.New("invalid remote path")
+	}
+	if hasControl(r.Username) || hasControl(r.Domain) || hasControl(r.Password) || strings.ContainsAny(r.Username+r.Domain, "=") {
+		return errors.New("invalid credentials")
+	}
+	if hasControl(r.Device) || hasControl(r.UUID) || hasControl(r.Pool) {
+		return errors.New("invalid device")
+	}
+	return nil
 }
 
 // Manager persists mounts and renders systemd units.
@@ -253,6 +292,9 @@ func (m *Manager) mountPointFor(list []*Mount, name string) (string, string) {
 
 // Create adds and activates a mount.
 func (m *Manager) Create(ctx context.Context, req MountRequest) (*Mount, error) {
+	if err := req.validate(); err != nil {
+		return nil, err
+	}
 	unlock := m.store.Lock(docName)
 	defer unlock()
 	list, err := m.load()

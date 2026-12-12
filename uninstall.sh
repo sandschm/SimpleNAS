@@ -50,6 +50,7 @@ step "Removing generated service configuration"
 rm -f /etc/exports.d/simplenas.exports && (command -v exportfs >/dev/null && exportfs -ra 2>/dev/null || true)
 rm -f /etc/sudoers.d/simplenas
 rm -f /etc/systemd/system/docker.service.d/simplenas.conf
+getent group nas-docker >/dev/null 2>&1 && [[ "$(getent group nas-docker | cut -d: -f3)" == "10003" ]] && groupdel nas-docker 2>/dev/null || true
 if [[ -f /etc/docker/daemon.json ]]; then
   if [[ -f /etc/docker/daemon.json.simplenas-orig ]]; then restore /etc/docker/daemon.json
   elif grep -q '"group": "nas-docker"' /etc/docker/daemon.json; then rm -f /etc/docker/daemon.json; fi

@@ -39,7 +39,8 @@ Usage: sudo ./install.sh [options]
   --home-base PATH       location of user home directories (default: /srv/homes)
   --http-port N          web UI HTTP port (default 80);  --https-port N (default 443)
   --keep-wifi            do not disable Wi-Fi          --keep-bluetooth  do not disable Bluetooth
-  --no-disable-services  leave all system services as they are
+  --no-disable-services  leave all system services as they are (default disables ModemManager, CUPS,
+                         triggerhappy, hciuart, Bluetooth, Wi-Fi, snapd and cloud-init)
   --no-docker            skip Docker installation
   --with-zfs / --no-zfs  force ZFS tools on/off (default: on for Ubuntu, off for Raspberry Pi OS)
   --build                build the binary on this machine even if build/simplenas-linux-arm64 exists
@@ -89,7 +90,7 @@ ldapi_search() { ldapsearch -Q -LLL -Y EXTERNAL -H ldapi:/// "$@" 2>/dev/null; }
 [[ $EUID -eq 0 ]] || die "run as root: sudo ./install.sh"
 touch "$LOG"; chmod 600 "$LOG"
 . /etc/os-release
-OS_ID="${ID:-}"; OS_LIKE="${ID_LIKE:-}"; OS_VER="${VERSION_ID:-}"
+OS_ID="${ID:-}"; OS_LIKE="${ID_LIKE:-}"
 case "$OS_ID" in
   ubuntu) OS=ubuntu;;
   debian|raspbian) OS=debian;;
@@ -101,6 +102,10 @@ ARCH="$(uname -m)"
 HOSTNAME_SHORT="$(hostname -s 2>/dev/null || hostname)"
 [[ -n "$NETBIOS" ]] || NETBIOS="$(echo "$HOSTNAME_SHORT" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9-' '-' | cut -c1-15 | sed 's/-*$//')"
 [[ -n "$NETBIOS" ]] || NETBIOS="SIMPLENAS"
+NETBIOS="$(echo "$NETBIOS" | tr '[:lower:]' '[:upper:]')"
+[[ "$NETBIOS" =~ ^[A-Z0-9][A-Z0-9-]{0,14}$ ]] || die "invalid NetBIOS name '$NETBIOS' (1-15 characters: letters, digits, hyphen)"
+[[ "$WORKGROUP" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,14}$ ]] || die "invalid workgroup '$WORKGROUP'"
+WORKGROUP="$(echo "$WORKGROUP" | tr '[:lower:]' '[:upper:]')"
 if [[ -z "$DOMAIN" ]]; then
   if [[ -f "$CONF" ]]; then
     DOMAIN="$(grep -E '^\s*base_dn:' "$CONF" | head -1 | sed -E 's/.*base_dn:\s*//; s/dc=//g; s/,/./g; s/\s//g; s/"//g')"
@@ -113,6 +118,13 @@ ADMIN_DN="cn=admin,$BASE_DN"
 if [[ -f "$CONF" ]]; then
   existing_nb="$(grep -E '^\s*netbios_name:' "$CONF" | head -1 | sed -E 's/.*netbios_name:\s*//; s/\s//g; s/"//g')"
   [[ -n "$existing_nb" ]] && NETBIOS="$existing_nb"
+fi
+
+# Never cut the connection we are installing over.
+DEFAULT_IF="$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')"
+if [[ -n "$DEFAULT_IF" && -d "/sys/class/net/$DEFAULT_IF/wireless" && $KEEP_WIFI -eq 0 ]]; then
+  KEEP_WIFI=1
+  warn "the default route uses Wi-Fi ($DEFAULT_IF); Wi-Fi stays enabled (pass --keep-wifi to silence this)"
 fi
 
 echo "${c_bold}SimpleNAS installer${c_off}"
@@ -251,6 +263,8 @@ ldap:
   admin_dn: $ADMIN_DN
   admin_password_file: $SECRET
   ca_file: $CONF_DIR/tls/ca.crt
+  cert_file: $CONF_DIR/tls/ldap.crt
+  key_file: $CONF_DIR/tls/ldap.key
   users_ou: ou=users
   groups_ou: ou=groups
   uid_min: 10000
@@ -312,7 +326,7 @@ if [[ "${current_suffix,,}" != "${BASE_DN,,}" ]]; then
 fi
 # rootdn password always follows our secret file (idempotent)
 ROOT_HASH="$(slappasswd -s "$LDAP_PW")"
-ldapi <<LDIF
+ldapi <<LDIF || die "setting the LDAP admin password failed (see $LOG)"
 dn: olcDatabase={1}mdb,cn=config
 changetype: modify
 replace: olcRootDN
@@ -327,6 +341,15 @@ if ! ldapi_search -b cn=schema,cn=config '(cn=*samba*)' dn | grep -q '^dn:'; the
   for cand in /usr/share/doc/samba/examples/LDAP/samba.ldif /usr/share/doc/samba/examples/LDAP/samba.ldif.gz; do
     [[ -f "$cand" ]] && SCHEMA="$cand" && break
   done
+  if [[ -z "$SCHEMA" ]]; then
+    # minimal images exclude /usr/share/doc; extract the schema from the package itself
+    info "samba.ldif not installed; extracting it from the samba package"
+    tmpd="$(mktemp -d)"
+    (cd "$tmpd" && apt-get download samba >>"$LOG" 2>&1 && dpkg-deb --fsys-tarfile samba_*.deb | tar -x --wildcards './usr/share/doc/samba/examples/LDAP/samba.ldif*' 2>>"$LOG") || true
+    for cand in "$tmpd"/usr/share/doc/samba/examples/LDAP/samba.ldif "$tmpd"/usr/share/doc/samba/examples/LDAP/samba.ldif.gz; do
+      [[ -f "$cand" ]] && SCHEMA="$cand" && break
+    done
+  fi
   [[ -n "$SCHEMA" ]] || die "samba.ldif not found (samba package docs missing?)"
   zcat -f "$SCHEMA" | ldapi_add || die "loading samba schema failed (see $LOG)"
   info "samba schema loaded"
@@ -359,7 +382,7 @@ olcTLSVerifyClient: never
 replace: olcLocalSSF
 olcLocalSSF: 128
 LDIF
-ldapi <<LDIF
+ldapi <<LDIF || die "configuring LDAP security/ACLs failed (see $LOG)"
 dn: olcDatabase={1}mdb,cn=config
 changetype: modify
 replace: olcSecurity
@@ -426,7 +449,9 @@ offline_credentials_expiration = 7
 id_provider = ldap
 auth_provider = ldap
 chpass_provider = ldap
-access_provider = permit
+access_provider = ldap
+ldap_access_order = filter
+ldap_access_filter = (&(objectClass=posixAccount)(loginShell=*)(!(loginShell=/usr/sbin/nologin)))
 ldap_uri = ldaps://localhost
 ldap_search_base = $BASE_DN
 ldap_schema = rfc2307
@@ -479,11 +504,17 @@ if [[ $NO_DOCKER -eq 0 ]]; then
 }
 JSON
   fi
+  # The socket group lives in LDAP (gid 10003). A local group with the same
+  # name and gid guarantees dockerd can resolve it even before slapd/sssd
+  # are up; memberships still come from the directory.
+  if ! getent group nas-docker >/dev/null 2>&1 || [[ "$(getent group nas-docker | cut -d: -f3)" != "10003" ]]; then
+    groupadd -g 10003 nas-docker 2>>"$LOG" || warn "could not create local fallback group nas-docker (gid 10003 taken?)"
+  fi
   cat >/etc/systemd/system/docker.service.d/simplenas.conf <<CONF
-# Managed by SimpleNAS: the socket group lives in LDAP, so wait for SSSD.
+# Managed by SimpleNAS: the socket group is resolved via LDAP/SSSD.
 [Unit]
-After=sssd.service
-Wants=sssd.service
+After=slapd.service sssd.service
+Wants=slapd.service sssd.service
 CONF
   systemctl daemon-reload
   systemctl enable docker >>"$LOG" 2>&1

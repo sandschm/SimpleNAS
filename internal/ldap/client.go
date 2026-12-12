@@ -92,6 +92,8 @@ type Client struct {
 	mu        sync.Mutex
 	domainSID string
 	tlsCfg    *tls.Config
+
+	createMu sync.Mutex // serialises uid/gid allocation
 }
 
 // New creates a client. Connections are opened per operation.
@@ -533,6 +535,8 @@ func (c *Client) CreateUser(spec UserSpec) (*User, error) {
 	if len(spec.Password) < MinPasswordLength {
 		return nil, ErrPasswordTooShort
 	}
+	c.createMu.Lock()
+	defer c.createMu.Unlock()
 	conn, err := c.adminConn()
 	if err != nil {
 		return nil, err
@@ -824,6 +828,8 @@ func (c *Client) CreateGroup(spec GroupSpec) (*Group, error) {
 	if !ValidName(spec.Name) {
 		return nil, ErrInvalidName
 	}
+	c.createMu.Lock()
+	defer c.createMu.Unlock()
 	conn, err := c.adminConn()
 	if err != nil {
 		return nil, err

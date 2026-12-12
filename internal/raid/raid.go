@@ -123,16 +123,31 @@ func detail(ctx context.Context, a *Array) {
 	if err != nil {
 		return
 	}
+	parseDetail(out, a)
+}
+
+// parseDetail fills the array from `mdadm --detail` output.
+func parseDetail(out string, a *Array) {
 	inDevices := false
 	for _, line := range strings.Split(out, "\n") {
 		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
 		if inDevices {
 			f := strings.Fields(t)
-			if len(f) >= 5 && strings.HasPrefix(f[len(f)-1], "/dev/") {
-				a.Devices = append(a.Devices, Member{Path: f[len(f)-1], State: strings.Join(f[4:len(f)-1], " ")})
-			} else if len(f) >= 4 && (f[3] == "removed" || f[3] == "spare") {
-				a.Devices = append(a.Devices, Member{Path: "", State: f[3]})
+			last := f[len(f)-1]
+			switch {
+			case len(f) >= 5 && strings.HasPrefix(last, "/dev/"):
+				a.Devices = append(a.Devices, Member{Path: last, State: strings.Join(f[4:len(f)-1], " ")})
+			case len(f) >= 5 && (last == "removed" || last == "spare" || last == "faulty"):
+				a.Devices = append(a.Devices, Member{Path: "", State: last})
 			}
+			continue
+		}
+		// device table header: "Number   Major   Minor   RaidDevice State"
+		if strings.HasPrefix(t, "Number") && strings.Contains(t, "RaidDevice") {
+			inDevices = true
 			continue
 		}
 		k, v, ok := strings.Cut(t, ":")
@@ -147,11 +162,11 @@ func detail(ctx context.Context, a *Array) {
 			a.State = v
 			a.Degraded = strings.Contains(v, "degraded") || strings.Contains(v, "FAILED")
 		case "Name":
-			a.Label = strings.Fields(v)[0]
+			if fs := strings.Fields(v); len(fs) > 0 {
+				a.Label = strings.TrimPrefix(fs[0], "any:")
+			}
 		case "UUID":
 			a.UUID = v
-		case "Number":
-			inDevices = true
 		}
 	}
 }
@@ -164,14 +179,15 @@ func Create(ctx context.Context, req CreateRequest, confPath string) (*Array, er
 		return nil, fmt.Errorf("unsupported RAID level %q (use 0, 1, 5, 6, 10)", req.Level)
 	}
 	n := len(req.Devices)
-	if n < min {
-		return nil, fmt.Errorf("RAID %s needs at least %d devices", level, min)
-	}
-	if level == "10" && n%2 != 0 {
-		return nil, errors.New("RAID 10 needs an even number of devices")
-	}
 	if req.Spares < 0 || req.Spares >= n {
 		return nil, errors.New("invalid spare count")
+	}
+	active := n - req.Spares
+	if active < min {
+		return nil, fmt.Errorf("RAID %s needs at least %d active devices (plus spares)", level, min)
+	}
+	if level == "10" && active%2 != 0 {
+		return nil, errors.New("RAID 10 needs an even number of active devices")
 	}
 	name := sysutil.SanitizeName(req.Name, "raid")
 	devs, err := storage.ListBlockDevices(ctx)
@@ -292,7 +308,9 @@ const (
 )
 
 // UpdateConf rewrites the SimpleNAS block of mdadm.conf from the running
-// arrays and refreshes the initramfs when available.
+// arrays and refreshes the initramfs when available. ARRAY lines that were
+// present outside the block (foreign configuration) are kept and not
+// duplicated.
 func UpdateConf(ctx context.Context, confPath string) error {
 	if confPath == "" || !sysutil.CommandExists("mdadm") {
 		return nil
@@ -300,17 +318,22 @@ func UpdateConf(ctx context.Context, confPath string) error {
 	scan, _ := sysutil.Run(ctx, "mdadm", "--detail", "--scan")
 	existing, _ := os.ReadFile(confPath)
 	content := stripBlock(string(existing))
-	if content != "" && !strings.HasSuffix(content, "\n") {
-		content += "\n"
-	}
 	if content == "" {
 		content = "# mdadm.conf created by SimpleNAS\nDEVICE partitions containers\nCREATE owner=root group=disk mode=0660 auto=yes\nHOMEHOST <ignore>\nMAILADDR root\n"
+	}
+	if !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	known := map[string]bool{}
+	for _, line := range strings.Split(content, "\n") {
+		if u := arrayUUID(line); u != "" {
+			known[u] = true
+		}
 	}
 	var block strings.Builder
 	block.WriteString(markBegin + "\n")
 	for _, line := range strings.Split(strings.TrimSpace(scan), "\n") {
-		if strings.HasPrefix(line, "ARRAY") {
-			// drop volatile metadata like name= so arrays assemble by UUID
+		if strings.HasPrefix(line, "ARRAY") && !known[arrayUUID(line)] {
 			block.WriteString(line + "\n")
 		}
 	}
@@ -329,24 +352,30 @@ func UpdateConf(ctx context.Context, confPath string) error {
 	return nil
 }
 
+func arrayUUID(line string) string {
+	if !strings.HasPrefix(line, "ARRAY") {
+		return ""
+	}
+	for _, f := range strings.Fields(line) {
+		if strings.HasPrefix(f, "UUID=") {
+			return strings.ToLower(strings.TrimPrefix(f, "UUID="))
+		}
+	}
+	return ""
+}
+
+// stripBlock removes the SimpleNAS managed block, keeping everything else.
 func stripBlock(s string) string {
 	start := strings.Index(s, markBegin)
 	if start < 0 {
-		// also drop stray ARRAY lines mdadm may have appended itself
-		var keep []string
-		for _, l := range strings.Split(s, "\n") {
-			if !strings.HasPrefix(l, "ARRAY") {
-				keep = append(keep, l)
-			}
-		}
-		return strings.TrimRight(strings.Join(keep, "\n"), "\n") + "\n"
+		return s
 	}
 	end := strings.Index(s, markEnd)
 	if end < 0 {
 		return s[:start]
 	}
-	rest := s[end+len(markEnd):]
-	return strings.TrimLeft(s[:start]+strings.TrimLeft(rest, "\n"), "")
+	rest := strings.TrimLeft(s[end+len(markEnd):], "\n")
+	return s[:start] + rest
 }
 
 // Available reports whether mdadm is installed.

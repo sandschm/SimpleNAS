@@ -109,19 +109,40 @@ func ValidName(n string) bool {
 func ValidHost(h string) bool { return hostRe.MatchString(h) }
 
 var forbiddenPrefixes = []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot", "/proc", "/sys", "/dev", "/run",
-	"/root", "/var/lib", "/var/log", "/var/cache", "/var/spool", "/snap"}
+	"/root", "/tmp", "/var/tmp", "/var/lib", "/var/log", "/var/cache", "/var/spool", "/var/run", "/snap", "/lost+found"}
 
-// PathAllowed rejects system locations.
-func PathAllowed(p string) bool {
-	if p == "/" || !strings.HasPrefix(p, "/") {
+// PathAllowed rejects system locations, top-level directories (such as
+// /var or /home, whose permissions must not be rewritten) and the given
+// reserved roots (home base, mount base).
+func PathAllowed(p string, reserved ...string) bool {
+	if p == "/" || !strings.HasPrefix(p, "/") || HasControlChars(p) || strings.ContainsAny(p, "%\\") {
 		return false
+	}
+	if strings.Count(strings.TrimSuffix(p, "/"), "/") < 2 {
+		return false // /var, /home, /srv, ... : only subdirectories may be shared
 	}
 	for _, f := range forbiddenPrefixes {
 		if p == f || strings.HasPrefix(p, f+"/") {
 			return false
 		}
 	}
+	for _, r := range reserved {
+		if r != "" && p == strings.TrimSuffix(r, "/") {
+			return false
+		}
+	}
 	return true
+}
+
+// HasControlChars reports whether s contains newline or other control
+// characters that could break generated configuration files.
+func HasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // Normalize fills defaults and sorts entries.

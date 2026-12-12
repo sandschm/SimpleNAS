@@ -79,6 +79,9 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auth.Revoke(name)
+	if err := s.shares.RemoveSubject(bg(r), "user:"+name); err != nil {
+		s.log.Warn("prune share ACLs", "user", name, "err", err)
+	}
 	s.log.Info("user deleted", "user", name, "home_deleted", deleteHome, "by", p.Username)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -124,18 +127,53 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &spec) {
 		return
 	}
-	g, err := s.users.UpdateGroup(r.PathValue("name"), spec)
+	name := r.PathValue("name")
+	before, _ := s.ldap.GetGroup(name)
+	g, err := s.users.UpdateGroup(name, spec)
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	// Sessions carry group memberships; log out everyone whose membership changed.
+	if before != nil {
+		for _, u := range symmetricDiff(before.Members, g.Members) {
+			s.auth.Revoke(u)
+		}
 	}
 	writeJSON(w, http.StatusOK, g)
 }
 
 func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
-	if err := s.users.DeleteGroup(r.PathValue("name")); err != nil {
+	name := r.PathValue("name")
+	before, _ := s.ldap.GetGroup(name)
+	if err := s.users.DeleteGroup(name); err != nil {
 		fail(w, err)
 		return
 	}
+	if before != nil {
+		for _, u := range before.Members {
+			s.auth.Revoke(u)
+		}
+	}
+	if err := s.shares.RemoveSubject(bg(r), "group:"+name); err != nil {
+		s.log.Warn("prune share ACLs", "group", name, "err", err)
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func symmetricDiff(a, b []string) []string {
+	in := map[string]int{}
+	for _, x := range a {
+		in[x] |= 1
+	}
+	for _, x := range b {
+		in[x] |= 2
+	}
+	var out []string
+	for x, m := range in {
+		if m != 3 {
+			out = append(out, x)
+		}
+	}
+	return out
 }
