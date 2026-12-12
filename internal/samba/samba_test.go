@@ -18,7 +18,7 @@ func TestRender(t *testing.T) {
 	})
 	for _, want := range []string{
 		"netbios name = NAS",
-		"passdb backend = ldapsam:ldaps://127.0.0.1",
+		"passdb backend = ldapsam:ldaps://localhost",
 		"[homes]",
 		"[Media]",
 		"valid users = bob alice +family",

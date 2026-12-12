@@ -125,7 +125,7 @@ func Default() *Config {
 			CAKey:    "/etc/simplenas/tls/ca.key",
 		},
 		LDAP: LDAPConfig{
-			URI:               "ldaps://127.0.0.1",
+			URI:               "ldaps://localhost",
 			BaseDN:            "dc=simplenas,dc=lan",
 			AdminDN:           "cn=admin,dc=simplenas,dc=lan",
 			AdminPasswordFile: "/etc/simplenas/ldap.secret",

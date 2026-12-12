@@ -33,6 +33,7 @@ Commands:
       --local-admin-password PASS   set the emergency admin password
       --local-admin-password-stdin  read it from stdin
   render                regenerate smb.conf and NFS exports from the stored shares
+  certs                 create the CA and server certificate if missing and hand them to slapd
   hash-password         print a bcrypt hash for config.yaml local_admin.password_hash
   version               print the version
 `, Version)
@@ -91,6 +92,12 @@ func main() {
 		logger.Info("SimpleNAS stopped")
 	case "init":
 		runInit(cfg, logger, args)
+	case "certs":
+		if !sysutil.IsRoot() {
+			fatal(fmt.Errorf("certs must run as root"))
+		}
+		ensureCerts(cfg)
+		fmt.Println("✔ TLS certificates ready")
 	case "render":
 		srv := server.New(cfg, Version, logger)
 		_, shares, _ := srv.Services()
@@ -115,13 +122,7 @@ func runInit(cfg *config.Config, logger *slog.Logger, args []string) {
 	ctx := context.Background()
 
 	// 1. TLS material
-	if _, err := stls.EnsureCA(cfg.HTTPS.CAFile, cfg.HTTPS.CAKey, cfg.Samba.NetbiosName); err != nil {
-		fatal(fmt.Errorf("create CA: %w", err))
-	}
-	if _, err := stls.EnsureServerCert(cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile, cfg.HTTPS.CAFile, cfg.HTTPS.CAKey, stls.DefaultHosts(), false); err != nil {
-		fatal(fmt.Errorf("create server certificate: %w", err))
-	}
-	server.DeployLDAPCerts(ctx, cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile, cfg.HTTPS.CAFile)
+	ensureCerts(cfg)
 	fmt.Println("✔ TLS certificates ready")
 
 	// 2. local admin password
@@ -181,6 +182,22 @@ func runInit(cfg *config.Config, logger *slog.Logger, args []string) {
 		logger.Warn("create mount base", "err", err)
 	}
 	fmt.Println("✔ SimpleNAS initialised")
+}
+
+// ensureCerts creates CA and server certificate when missing and deploys
+// them to slapd (restarting it only when something changed).
+func ensureCerts(cfg *config.Config) {
+	caChanged, err := stls.EnsureCA(cfg.HTTPS.CAFile, cfg.HTTPS.CAKey, cfg.Samba.NetbiosName)
+	if err != nil {
+		fatal(fmt.Errorf("create CA: %w", err))
+	}
+	srvChanged, err := stls.EnsureServerCert(cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile, cfg.HTTPS.CAFile, cfg.HTTPS.CAKey, stls.DefaultHosts(), false)
+	if err != nil {
+		fatal(fmt.Errorf("create server certificate: %w", err))
+	}
+	if caChanged || srvChanged || !sysutil.FileExists("/etc/ldap/ssl/server.crt") {
+		server.DeployLDAPCerts(context.Background(), cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile, cfg.HTTPS.CAFile)
+	}
 }
 
 func readPassword(prompt string) string {

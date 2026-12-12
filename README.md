@@ -1,0 +1,143 @@
+# SimpleNAS
+
+Leichtgewichtiges NAS für den Raspberry Pi 4/5 mit zentraler Benutzerverwaltung (OpenLDAP), Netzwerkfreigaben (SMB/NFS) mit Zugriffsrechten, USB-Laufwerk-Wizard, Software-RAID und einer Weboberfläche im Stil von ZimaOS. Ein einzelnes Go-Binary, ein systemd-Dienst, Installations- und Deinstallations-Skript.
+
+*English summary at the end.*
+
+## Funktionen
+
+- **LDAP-Server (OpenLDAP)** mit Benutzer- und Gruppenverwaltung in der Web-UI. Benutzer bekommen POSIX- und Samba-Attribute, Passwörter werden für LDAP und SMB gleichzeitig gesetzt.
+- **Zentrale Nutzerverzeichnisse**: jeder Benutzer erhält ein Home unter einem konfigurierbaren Ort (Standard `/srv/homes`) und eine private SMB-Freigabe `\\nas\<benutzer>`. Der Ort lässt sich samt Umzug der Verzeichnisse ändern.
+- **Anmeldung mit LDAP-Konten** auf dem NAS selbst (SSH/Konsole, per Flag „Lokale Anmeldung“), auf Linux-Clients (Join-Skript) und macOS (Verzeichnisdienste) sowie in der Web-UI. Flags pro Benutzer: Administrator, **sudo**, **Docker**, lokale Anmeldung, deaktiviert.
+- **Freigaben mit ACLs**: SMB für Windows/macOS/Linux, optional NFS-Export, Time-Machine-Ziel, Papierkorb, Gastzugriff. Rechte pro Benutzer und Gruppe (lesen / lesen+schreiben) werden in Samba **und** als POSIX-ACLs im Dateisystem durchgesetzt (wo das Dateisystem es kann).
+- **Speicher**: lokale Verzeichnisse, USB-Laufwerke (ext2/3/4, xfs, btrfs, zfs, ntfs, exfat, vfat) und entfernte NFS/CIFS-Freigaben lassen sich einbinden und weiterfreigeben. Formatieren, Einbinden, Aushängen und sicheres Abschalten von USB-Laufwerken in der UI.
+- **USB-Wizard**: Laufwerk wählen → (optional formatieren) → einbinden → Freigabe mit Rechten anlegen. Beenden der Freigabe inklusive Unmount und Abschalten des Laufwerks.
+- **Software-RAID (md)** für USB-Laufwerke: Level 0, 1, 5, 6, 10, Hot-Spares, Fortschritt der Synchronisation, Stoppen und Bereinigen.
+- **Dateimanager** im Browser für Freigaben und das eigene Home (hoch-/herunterladen, Ordner, umbenennen, löschen, ZIP-Download von Ordnern).
+- **Docker** (`docker.io` + Compose aus den Distributionspaketen): Container-Übersicht nach Compose-Projekten, Start/Stopp/Neustart, Logs. Die Docker-Gruppe ist die LDAP-Gruppe `nas-docker`.
+- **Web-UI** per HTTP und HTTPS (eigene CA, Zertifikat-Upload), Deutsch/Englisch, hell/dunkel, Dashboard mit CPU/RAM/Temperatur/Netz/Speicher, Dienste-Verwaltung, Neustart/Herunterfahren.
+- **Systemoptimierung**: Bluetooth, WLAN, ModemManager, CUPS, snapd, cloud-init, triggerhappy werden bei der Installation abgeschaltet (einzeln abwählbar).
+
+## Voraussetzungen
+
+| | |
+|---|---|
+| Hardware | Raspberry Pi 5 (empfohlen, 8 GB) oder Raspberry Pi 4 (ab 2 GB; ohne ZFS) |
+| Betriebssystem | Ubuntu Server 24.04 LTS arm64 (empfohlen) oder Raspberry Pi OS Bookworm 64-bit |
+| Netzwerk | Ethernet, Internetzugang für die Paketinstallation |
+| Entwicklungsrechner (optional) | Go ≥ 1.23 und Node ≥ 18 zum Bauen; sonst baut `install.sh` auf dem Pi |
+
+ZFS: Unter Ubuntu ist das Kernelmodul enthalten und wird installiert. Unter Raspberry Pi OS wird ZFS nur mit `--with-zfs` per DKMS gebaut (langsam) und ist sonst in der UI ausgeblendet.
+
+## Installation
+
+**Variante A – auf dem Entwicklungsrechner bauen und auf den Pi kopieren (empfohlen):**
+
+```bash
+make release                     # baut web/dist und build/simplenas-linux-arm64
+make deploy HOST=pi@nas.local    # rsync + sudo ./install.sh auf dem Pi
+```
+
+**Variante B – direkt auf dem Pi:**
+
+```bash
+git clone <dieses Repo> simplenas && cd simplenas
+sudo ./install.sh
+```
+
+Ohne vorgebautes Binary baut `install.sh` selbst (lädt bei Bedarf die Go-Toolchain von go.dev; für das Frontend muss `npm` vorhanden sein oder `web/dist` mitkopiert werden).
+
+Wichtige Optionen (`./install.sh --help` zeigt alle):
+
+| Option | Bedeutung |
+|---|---|
+| `--domain simplenas.lan` | LDAP-Basis `dc=simplenas,dc=lan` (Standard) |
+| `--netbios NAS` | Samba-Name; **nach der Installation fest** (an die Domain-SID gebunden) |
+| `--workgroup WORKGROUP` | Windows-Arbeitsgruppe |
+| `--admin-password …` | Passwort des Notfall-Admins `admin` (sonst generiert und am Ende ausgegeben) |
+| `--home-base /srv/homes` | Ort der Home-Verzeichnisse |
+| `--keep-wifi`, `--keep-bluetooth`, `--no-disable-services` | Dienste nicht abschalten |
+| `--no-docker`, `--with-zfs`, `--no-zfs` | Komponenten an/aus |
+| `-y` | ohne Rückfrage |
+
+Am Ende zeigt das Skript URL, Notfall-Admin-Passwort, LDAP-Basis und CA-Pfad. Das Skript ist idempotent: nach `git pull` einfach erneut ausführen (Updates).
+
+### Erste Schritte
+
+1. `https://<ip>/` öffnen (Zertifikatswarnung einmal bestätigen oder die CA aus *Einstellungen → Web & Zertifikate* installieren). Mit `admin` und dem ausgegebenen Passwort anmelden.
+2. Unter **Benutzer** einen eigenen Benutzer mit Flag *Administrator* anlegen und sich damit anmelden. Der Notfall-Admin bleibt für den Fall, dass LDAP nicht läuft.
+3. **Speicher → USB-Laufwerk freigeben** oder **Freigaben → Neue Freigabe**.
+
+### Deinstallation
+
+```bash
+sudo ./uninstall.sh                         # Dienst, Binary, erzeugte Konfiguration; LDAP-Daten bleiben
+sudo ./uninstall.sh --purge                 # zusätzlich LDAP-Verzeichnis, /etc/simplenas, /var/lib/simplenas
+sudo ./uninstall.sh --purge --remove-packages --restore-services
+```
+
+Home-Verzeichnisse und Daten auf Laufwerken werden nie gelöscht.
+
+## Clients anbinden
+
+- **Windows**: Explorer → *Netzlaufwerk verbinden* → `\\nas\<Freigabe>`, Anmeldung mit NAS-Benutzer. Ein Domänenbeitritt ist nicht möglich (kein Active Directory); Windows-Rechner nutzen die LDAP-Konten über SMB.
+- **macOS**: Finder ⌘K → `smb://nas.local/<Freigabe>`. Time Machine: Freigabe mit Option *Time-Machine-Ziel* anlegen, sie erscheint automatisch in den Time-Machine-Einstellungen. Anmeldung am Mac mit LDAP-Konten: CA-Zertifikat in den Schlüsselbund, dann *Verzeichnisdienste → LDAPv3* mit SSL, Server `nas.local`, Suchbasis wie in der UI angezeigt.
+- **Linux**: In der UI unter *Einstellungen → Clients* das vorbefüllte Join-Skript laden und als root ausführen (`--sudo` erlaubt der Gruppe `nas-sudo` sudo auf dem Client). Es installiert SSSD und richtet LDAPS mit der NAS-CA ein. Alternativ `clients/join-linux.sh --server nas.local --base-dn dc=… --ca-file ca.crt`.
+- **NFS**: Export pro Freigabe aktivieren; Clients mounten `nas:/pfad`. Benutzer-IDs stimmen überein, wenn der Client ebenfalls gegen das LDAP läuft.
+
+## Architektur
+
+```
+┌───────────── Web-UI (Vue 3, de/en) ─────────────┐
+│  Dashboard · Benutzer · Freigaben · Speicher     │
+│  Dateien · Docker · Einstellungen               │
+└───────────────┬────────────── HTTPS/HTTP ───────┘
+                │ JSON-API /api/v1
+┌───────────────▼─────────────────────────────────┐
+│  simplenas (Go, läuft als root, systemd)        │
+│  ldap · samba · nfs · shares · storage · raid   │
+│  files · docker · tls · auth                    │
+└──┬────────┬─────────┬──────────┬────────┬───────┘
+   │        │         │          │        │
+ slapd   smbd/nmbd  nfs-server  systemd  dockerd
+ (LDAPS)  (ldapsam)  (exports.d) (.mount) (socket)
+   ▲
+ sssd (NSS/PAM auf dem Pi und auf Linux-Clients)
+```
+
+- **Verzeichnis**: `ou=users` und `ou=groups` unter der Basis-DN. Benutzer: `inetOrgPerson` + `posixAccount` + `shadowAccount` + `sambaSamAccount`; Gruppen: `posixGroup` + `sambaGroupMapping`. Eingebaute Gruppen: `nas-users` (alle, Domain Users), `nas-admins` (Web-UI-Admin, Domain Admins), `nas-sudo`, `nas-docker`. Samba nutzt das Verzeichnis als `passdb backend = ldapsam` über LDAPS; slapd erzwingt Verschlüsselung (`ssf=128`), Passwort-Hashes sind nur für den Admin-DN lesbar.
+- **Identitäten auf dem Pi**: SSSD liefert LDAP-Benutzer/Gruppen an NSS/PAM. `%nas-sudo` steht in `/etc/sudoers.d/simplenas`; dockerd nutzt `"group": "nas-docker"`.
+- **Freigaben**: Definitionen liegen in `/var/lib/simplenas/shares.json`; daraus werden `/etc/samba/smb.conf` (per `testparm` geprüft) und `/etc/exports.d/simplenas.exports` erzeugt. Pro Freigabe werden Besitzer `root:nas-users`, Modus `2770` und `setfacl`-Einträge (Standard- und Default-ACLs) gesetzt; auf FAT/exFAT/NTFS entfallen die POSIX-ACLs und Samba erzwingt die Rechte allein.
+- **Mounts**: `/var/lib/simplenas/mounts.json`; jeder Mount ist eine systemd-`.mount`-Unit (per UUID), NFS/CIFS zusätzlich als `.automount`. CIFS-Zugangsdaten liegen unter `/etc/simplenas/credentials/` (0600). ZFS-Pools werden über `zpool`/`zfs` verwaltet.
+- **RAID**: `mdadm --create` mit Metadaten 1.2 und internem Bitmap; Arrays werden in einem markierten Block in `/etc/mdadm/mdadm.conf` gepflegt.
+- **TLS**: eigene CA unter `/etc/simplenas/tls/`, Serverzertifikat mit allen Hostnamen/IPs; dasselbe Zertifikat nutzen Web-UI und slapd (Kopie unter `/etc/ldap/ssl/`). Eigene Zertifikate lassen sich hochladen.
+- **Web-Sitzungen**: Cookie (HttpOnly, SameSite=Strict) plus CSRF-Header, Login-Ratenbegrenzung, lokaler Notfall-Admin mit bcrypt-Hash in `config.yaml`.
+
+Wichtige Pfade: `/etc/simplenas/config.yaml` (Konfiguration), `/etc/simplenas/ldap.secret` (LDAP-Admin-Passwort), `/var/lib/simplenas/` (Freigaben/Mounts), `/var/log/simplenas-install.log`, `journalctl -u simplenas`.
+
+## Entwicklung
+
+```bash
+make test        # Go-Tests + Frontend-Typecheck
+make web         # Frontend bauen (web/dist)
+make backend     # natives Binary für diese Maschine
+make mock        # gebautes Frontend mit Mock-API unter http://localhost:8080 (Login: admin / beliebig)
+cd web && VITE_API_TARGET=http://localhost:8080 npm run dev   # Hot-Reload gegen Mock oder echten Pi
+```
+
+CLI des Binaries: `simplenas serve | init | render | certs | hash-password | version`.
+
+Tests ohne Pi: Loop-Devices (`losetup`) werden mit `SIMPLENAS_SHOW_LOOP=1` in der Laufwerksliste angezeigt, damit Formatieren, Mounts und RAID in einer VM geprüft werden können.
+
+## Bekannte Grenzen
+
+- Kein Active Directory: Windows-Rechner können keinen Domänenbeitritt machen; LDAP-Konten werden dort nur für SMB verwendet.
+- Der NetBIOS-Name ist nach der Installation fest (Samba-Domain-SID). Für einen anderen Namen `uninstall.sh --purge` und neu installieren.
+- Der Dateimanager prüft Rechte auf Freigabe-Ebene (lesen/schreiben), nicht pro Datei.
+- LUKS-Verschlüsselung und Quotas sind nicht enthalten.
+
+---
+
+## English summary
+
+SimpleNAS turns a Raspberry Pi 4/5 (Ubuntu Server 24.04 or Raspberry Pi OS Bookworm, arm64) into a small NAS with an OpenLDAP user directory, SMB/NFS shares with per-user/group permissions (Samba + POSIX ACLs), a USB drive wizard, md software RAID, remote NFS/CIFS re-sharing, a browser file manager, Docker (distribution packages) with an LDAP-managed docker group, and a ZimaOS-inspired web UI (German/English, HTTP+HTTPS). Install with `sudo ./install.sh` (or `make deploy HOST=pi@nas.local` from a workstation), remove with `sudo ./uninstall.sh [--purge]`. See the German sections above for options, client setup and architecture.
