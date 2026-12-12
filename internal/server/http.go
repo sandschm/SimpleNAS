@@ -1,0 +1,167 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+
+	"simplenas/internal/auth"
+	"simplenas/internal/files"
+	"simplenas/internal/ldap"
+	"simplenas/internal/shares"
+	"simplenas/internal/storage"
+	"simplenas/internal/sysutil"
+)
+
+const (
+	sessionCookie = "simplenas_session"
+	csrfHeader    = "X-CSRF-Token"
+	maxBody       = 1 << 20
+)
+
+type ctxKey int
+
+const principalKey ctxKey = 1
+
+type apiError struct {
+	Error string `json:"error"`
+	Code  string `json:"code,omitempty"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	if v != nil {
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, apiError{Error: msg, Code: code})
+}
+
+// fail maps domain errors to HTTP responses.
+func fail(w http.ResponseWriter, err error) {
+	var cmdErr *sysutil.CmdError
+	switch {
+	case errors.Is(err, ldap.ErrNotFound), errors.Is(err, shares.ErrNotFound), errors.Is(err, storage.ErrNotFound), errors.Is(err, files.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, ldap.ErrExists), errors.Is(err, shares.ErrNameTaken):
+		writeError(w, http.StatusConflict, "exists", err.Error())
+	case errors.Is(err, ldap.ErrInvalidName), errors.Is(err, shares.ErrInvalidName):
+		writeError(w, http.StatusBadRequest, "invalid_name", err.Error())
+	case errors.Is(err, ldap.ErrPasswordTooShort):
+		writeError(w, http.StatusBadRequest, "password_too_short", err.Error())
+	case errors.Is(err, shares.ErrBadPath), errors.Is(err, files.ErrBadPath):
+		writeError(w, http.StatusBadRequest, "bad_path", err.Error())
+	case errors.Is(err, shares.ErrBadSubject):
+		writeError(w, http.StatusBadRequest, "bad_subject", err.Error())
+	case errors.Is(err, ldap.ErrProtected):
+		writeError(w, http.StatusForbidden, "protected", err.Error())
+	case errors.Is(err, files.ErrForbidden):
+		writeError(w, http.StatusForbidden, "forbidden", err.Error())
+	case errors.Is(err, auth.ErrInvalidCredentials), errors.Is(err, ldap.ErrInvalidCreds):
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
+	case errors.Is(err, auth.ErrDisabled), errors.Is(err, ldap.ErrDisabled):
+		writeError(w, http.StatusForbidden, "disabled", "account is disabled")
+	case errors.Is(err, auth.ErrTooManyAttempts):
+		writeError(w, http.StatusTooManyRequests, "too_many_attempts", err.Error())
+	case errors.As(err, &cmdErr):
+		writeError(w, http.StatusInternalServerError, "command_failed", err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+	}
+}
+
+func badRequest(w http.ResponseWriter, msg string) {
+	writeError(w, http.StatusBadRequest, "bad_request", msg)
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		if errors.Is(err, io.EOF) {
+			badRequest(w, "empty request body")
+			return false
+		}
+		badRequest(w, "invalid JSON: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func principalFrom(r *http.Request) auth.Principal {
+	p, _ := r.Context().Value(principalKey).(auth.Principal)
+	return p
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// requireAuth validates the session cookie (and CSRF header on writes).
+func (s *Server) requireAuth(admin bool, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(sessionCookie)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "login required")
+			return
+		}
+		sess, ok := s.auth.Get(c.Value)
+		if !ok {
+			s.clearCookie(w, r)
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "session expired")
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if r.Header.Get(csrfHeader) != sess.CSRF {
+				writeError(w, http.StatusForbidden, "csrf", "missing or invalid CSRF token")
+				return
+			}
+		}
+		if admin && !sess.Principal.IsAdmin() {
+			writeError(w, http.StatusForbidden, "admin_required", "administrator rights required")
+			return
+		}
+		ctx := context.WithValue(r.Context(), principalKey, sess.Principal)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+func (s *Server) setCookie(w http.ResponseWriter, r *http.Request, value string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: value, Path: "/", HttpOnly: true,
+		Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func (s *Server) clearCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: "", Path: "/", HttpOnly: true, MaxAge: -1,
+		Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+		}
+		next.ServeHTTP(w, r)
+	})
+}

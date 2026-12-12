@@ -1,0 +1,1 @@
+../internal/server/assets/join-linux.sh

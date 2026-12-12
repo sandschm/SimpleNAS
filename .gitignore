@@ -1,0 +1,10 @@
+# build output
+/build/
+/web/node_modules/
+/web/dist/*
+# local dev
+/.env
+*.log
+/dev/
+.DS_Store
+!/web/dist/.gitkeep

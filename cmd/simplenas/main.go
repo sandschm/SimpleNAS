@@ -1,0 +1,200 @@
+// Command simplenas is the SimpleNAS daemon and management CLI.
+package main
+
+import (
+	"bufio"
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"simplenas/internal/auth"
+	"simplenas/internal/config"
+	"simplenas/internal/server"
+	"simplenas/internal/sysutil"
+	stls "simplenas/internal/tls"
+)
+
+// Version is set at build time via -ldflags "-X main.Version=...".
+var Version = "dev"
+
+func usage() {
+	fmt.Fprintf(os.Stderr, `SimpleNAS %s
+
+Usage: simplenas [-config FILE] <command> [options]
+
+Commands:
+  serve                 run the web UI and API (default)
+  init                  one-time setup: certificates, LDAP base entries, Samba SID, configs
+      --local-admin-password PASS   set the emergency admin password
+      --local-admin-password-stdin  read it from stdin
+  render                regenerate smb.conf and NFS exports from the stored shares
+  hash-password         print a bcrypt hash for config.yaml local_admin.password_hash
+  version               print the version
+`, Version)
+}
+
+func main() {
+	cfgPath := flag.String("config", config.DefaultPath, "configuration file")
+	debug := flag.Bool("debug", false, "verbose logging")
+	flag.Usage = usage
+	flag.Parse()
+
+	level := slog.LevelInfo
+	if *debug {
+		level = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+
+	cmd := "serve"
+	args := flag.Args()
+	if len(args) > 0 {
+		cmd = args[0]
+		args = args[1:]
+	}
+	if cmd == "version" {
+		fmt.Println(Version)
+		return
+	}
+	if cmd == "hash-password" {
+		pw := readPassword("Password: ")
+		h, err := auth.HashPassword(pw)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Println(h)
+		return
+	}
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		fatal(err)
+	}
+	cfg.SetPath(*cfgPath)
+	if err := cfg.Validate(); err != nil {
+		fatal(fmt.Errorf("invalid configuration: %w", err))
+	}
+
+	switch cmd {
+	case "serve":
+		srv := server.New(cfg, Version, logger)
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		logger.Info("SimpleNAS starting", "version", Version, "config", cfg.Path())
+		if err := srv.Run(ctx); err != nil {
+			fatal(err)
+		}
+		logger.Info("SimpleNAS stopped")
+	case "init":
+		runInit(cfg, logger, args)
+	case "render":
+		srv := server.New(cfg, Version, logger)
+		_, shares, _ := srv.Services()
+		if err := shares.Apply(context.Background()); err != nil {
+			fatal(err)
+		}
+		fmt.Println("smb.conf and exports regenerated")
+	default:
+		usage()
+		os.Exit(2)
+	}
+}
+
+func runInit(cfg *config.Config, logger *slog.Logger, args []string) {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	adminPw := fs.String("local-admin-password", "", "password for the local emergency administrator")
+	adminPwStdin := fs.Bool("local-admin-password-stdin", false, "read the local admin password from stdin")
+	_ = fs.Parse(args)
+	if !sysutil.IsRoot() {
+		fatal(fmt.Errorf("init must run as root"))
+	}
+	ctx := context.Background()
+
+	// 1. TLS material
+	if _, err := stls.EnsureCA(cfg.HTTPS.CAFile, cfg.HTTPS.CAKey, cfg.Samba.NetbiosName); err != nil {
+		fatal(fmt.Errorf("create CA: %w", err))
+	}
+	if _, err := stls.EnsureServerCert(cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile, cfg.HTTPS.CAFile, cfg.HTTPS.CAKey, stls.DefaultHosts(), false); err != nil {
+		fatal(fmt.Errorf("create server certificate: %w", err))
+	}
+	server.DeployLDAPCerts(ctx, cfg.HTTPS.CertFile, cfg.HTTPS.KeyFile, cfg.HTTPS.CAFile)
+	fmt.Println("✔ TLS certificates ready")
+
+	// 2. local admin password
+	if *adminPwStdin {
+		*adminPw = strings.TrimSpace(readLine())
+	}
+	if *adminPw != "" {
+		if len(*adminPw) < 8 {
+			fatal(fmt.Errorf("local admin password must have at least 8 characters"))
+		}
+		h, err := auth.HashPassword(*adminPw)
+		if err != nil {
+			fatal(err)
+		}
+		cfg.LocalAdmin.PasswordHash = h
+		cfg.LocalAdmin.Enabled = true
+	}
+	if err := cfg.Save(); err != nil {
+		fatal(err)
+	}
+
+	// 3. directory base entries and Samba domain SID
+	srv := server.New(cfg, Version, logger)
+	ldapc, shares, _ := srv.Services()
+	sid, err := ldapc.EnsureBase()
+	if err != nil {
+		fatal(fmt.Errorf("prepare LDAP directory: %w", err))
+	}
+	fmt.Printf("✔ LDAP base entries ready (domain SID %s)\n", sid)
+
+	// 4. Samba: write config, store admin password, align SID
+	if err := shares.Apply(ctx); err != nil {
+		logger.Warn("render samba/nfs configuration", "err", err)
+	}
+	if sysutil.CommandExists("smbpasswd") {
+		pw, err := cfg.AdminPassword()
+		if err != nil {
+			fatal(err)
+		}
+		if _, err := sysutil.RunInput(ctx, pw+"\n"+pw+"\n", "smbpasswd", "-W", "-s"); err != nil {
+			logger.Warn("smbpasswd -W", "err", err)
+		}
+	}
+	if sysutil.CommandExists("net") {
+		if _, err := sysutil.Run(ctx, "net", "setlocalsid", sid); err != nil {
+			logger.Warn("net setlocalsid", "err", err)
+		}
+		if _, err := sysutil.Run(ctx, "net", "setdomainsid", sid); err != nil {
+			logger.Debug("net setdomainsid", "err", err)
+		}
+	}
+	fmt.Println("✔ Samba configured for LDAP (ldapsam)")
+	if err := os.MkdirAll(cfg.LDAP.HomeBase, 0o755); err != nil {
+		logger.Warn("create home base", "err", err)
+	}
+	if err := os.MkdirAll(cfg.Storage.MountBase, 0o755); err != nil {
+		logger.Warn("create mount base", "err", err)
+	}
+	fmt.Println("✔ SimpleNAS initialised")
+}
+
+func readPassword(prompt string) string {
+	fmt.Fprint(os.Stderr, prompt)
+	return strings.TrimSpace(readLine())
+}
+
+func readLine() string {
+	r := bufio.NewReader(os.Stdin)
+	line, _ := r.ReadString('\n')
+	return line
+}
+
+func fatal(err error) {
+	fmt.Fprintln(os.Stderr, "error:", err)
+	os.Exit(1)
+}
