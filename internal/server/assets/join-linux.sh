@@ -36,40 +36,51 @@ if [[ -z "$CA_PEM" ]]; then
 fi
 
 . /etc/os-release
-echo "==> Installing SSSD"
+LOG=/var/log/simplenas-join.log
+echo "==> Installing SSSD (package output in $LOG)"
 case "${ID_LIKE:-$ID}" in
   *debian*|*ubuntu*)
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq sssd sssd-ldap libnss-sss libpam-sss ca-certificates
+    apt-get update -qq >>"$LOG" 2>&1
+    apt-get install -y -qq --no-install-recommends sssd sssd-ldap libnss-sss libpam-sss ca-certificates >>"$LOG" 2>&1
     CA_DST=/usr/local/share/ca-certificates/simplenas-ca.crt
     printf '%s\n' "$CA_PEM" > "$CA_DST"
-    update-ca-certificates >/dev/null
+    update-ca-certificates >>"$LOG" 2>&1
     CA_PATH=/etc/ssl/certs/ca-certificates.crt
     ;;
   *fedora*|*rhel*|*centos*)
-    dnf install -y -q sssd sssd-ldap oddjob-mkhomedir
+    dnf install -y -q sssd sssd-ldap oddjob-mkhomedir >>"$LOG" 2>&1
     CA_DST=/etc/pki/ca-trust/source/anchors/simplenas-ca.crt
     printf '%s\n' "$CA_PEM" > "$CA_DST"
-    update-ca-trust
+    update-ca-trust >>"$LOG" 2>&1
     CA_PATH=/etc/pki/tls/certs/ca-bundle.crt
     ;;
   *) echo "unsupported distribution: $ID" >&2; exit 1;;
 esac
+
+# Where systemd socket units exist (Debian, Ubuntu, Fedora) the responders are
+# socket-activated; a "services" line would start them twice and the sockets fail.
+SERVICES_LINE="services = nss, pam"
+if systemctl list-unit-files --no-legend sssd-nss.socket sssd-pam.socket 2>/dev/null | grep -q .; then
+  SERVICES_LINE=""
+fi
 
 echo "==> Writing /etc/sssd/sssd.conf"
 install -d -m 0700 /etc/sssd
 cat > /etc/sssd/sssd.conf <<CONF
 [sssd]
 config_file_version = 2
-services = nss, pam
+${SERVICES_LINE}
 domains = simplenas
 
 [domain/simplenas]
 id_provider = ldap
 auth_provider = ldap
 chpass_provider = ldap
-access_provider = permit
+# Same rule as on the NAS: only accounts with "local login" (a real shell) may log in.
+access_provider = ldap
+ldap_access_order = filter
+ldap_access_filter = (&(objectClass=posixAccount)(loginShell=*)(!(loginShell=/usr/sbin/nologin)))
 ldap_uri = ldaps://${SERVER}
 ldap_search_base = ${BASE_DN}
 ldap_schema = rfc2307
@@ -78,16 +89,18 @@ ldap_tls_reqcert = demand
 ldap_id_use_start_tls = false
 cache_credentials = true
 enumerate = false
+entry_cache_timeout = 300
+# Home directories live on this machine, not at the NAS path stored in LDAP.
+override_homedir = /home/%u
 fallback_homedir = /home/%u
 default_shell = /bin/bash
 ldap_user_shell = loginShell
-ldap_user_home_directory = homeDirectory
 CONF
 chmod 0600 /etc/sssd/sssd.conf
 
 echo "==> Enabling home directory creation at first login"
 if command -v pam-auth-update >/dev/null 2>&1; then
-  pam-auth-update --enable mkhomedir --enable sss >/dev/null 2>&1 || true
+  pam-auth-update --package --enable mkhomedir --enable sss >/dev/null 2>&1 || true
 elif command -v authselect >/dev/null 2>&1; then
   authselect select sssd with-mkhomedir --force >/dev/null
   systemctl enable --now oddjobd >/dev/null 2>&1 || true
@@ -102,6 +115,17 @@ if [[ $ENABLE_DOCKER -eq 1 ]] && [[ -f /etc/docker/daemon.json || -d /etc/docker
   echo "==> Note: to let ${DOCKER_GROUP} use Docker here, set \"group\": \"${DOCKER_GROUP}\" in /etc/docker/daemon.json"
 fi
 
-systemctl enable --now sssd >/dev/null
+systemctl reset-failed 'sssd*' 2>/dev/null || true
+systemctl enable sssd >/dev/null 2>&1
 systemctl restart sssd
-echo "==> Done. Test with: getent passwd <username>   and   su - <username>"
+if [[ -z "$SERVICES_LINE" ]]; then
+  systemctl enable --now sssd-nss.socket sssd-pam.socket >/dev/null 2>&1 || true
+fi
+if systemctl is-active --quiet sssd; then
+  echo "==> Done. Test with: getent passwd <username>   and   su - <username>"
+else
+  echo "==> sssd did not start; check: journalctl -u sssd" >&2; exit 1
+fi
+if sshd -T 2>/dev/null | grep -qi '^passwordauthentication no'; then
+  echo "    Note: sshd on this machine refuses password logins; allow PasswordAuthentication for NAS users or use SSH keys."
+fi

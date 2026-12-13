@@ -85,7 +85,7 @@ Ohne Optionen beendet das Skript alle Freigaben und eingehängten Laufwerke, sto
 
 - **Windows**: Explorer → *Netzlaufwerk verbinden* → `\\nas\<Freigabe>`, Anmeldung mit NAS-Benutzer. Ein Domänenbeitritt ist nicht möglich (kein Active Directory); Windows-Rechner nutzen die LDAP-Konten über SMB.
 - **macOS**: Finder ⌘K → `smb://nas.local/<Freigabe>`. Time Machine: Freigabe mit Option *Time-Machine-Ziel* anlegen, sie erscheint automatisch in den Time-Machine-Einstellungen. Anmeldung am Mac mit LDAP-Konten: CA-Zertifikat in den Schlüsselbund, dann *Verzeichnisdienste → LDAPv3* mit SSL, Server `nas.local`, Suchbasis wie in der UI angezeigt.
-- **Linux**: In der UI unter *Einstellungen → Clients* das vorbefüllte Join-Skript laden und als root ausführen (`--sudo` erlaubt der Gruppe `nas-sudo` sudo auf dem Client). Es installiert SSSD und richtet LDAPS mit der NAS-CA ein. Alternativ `clients/join-linux.sh --server nas.local --base-dn dc=… --ca-file ca.crt`.
+- **Linux**: In der UI unter *Einstellungen → Clients* das vorbefüllte Join-Skript laden und mit `sudo bash join-simplenas.sh --sudo` ausführen (`--sudo` erlaubt der Gruppe `nas-sudo` sudo auf dem Client). Es installiert SSSD, hinterlegt die NAS-CA, richtet LDAPS ein und legt Home-Verzeichnisse beim ersten Login unter `/home` an; anmelden dürfen nur Konten mit *Lokale Anmeldung*, dieselbe Regel wie auf dem NAS. Getestet mit Ubuntu 24.04; Fedora/RHEL werden über `dnf`/`authselect` unterstützt. Ohne UI: `clients/join-linux.sh` `--server nas.local --base-dn dc=… --ca-file ca.crt`.
 - **NFS**: Export pro Freigabe aktivieren; Clients mounten `nas:/pfad`. Benutzer-IDs stimmen überein, wenn der Client ebenfalls gegen das LDAP läuft.
 
 ## Architektur
