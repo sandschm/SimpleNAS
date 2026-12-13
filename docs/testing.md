@@ -37,3 +37,20 @@ smbclient -L localhost -U <user>            # SMB login with an LDAP user
 ldapsearch -x -H ldaps://localhost -b dc=simplenas,dc=lan '(uid=*)' uid
 cat /proc/mdstat; sudo mdadm --detail /dev/md127
 ```
+
+## Praxistest auf echter Hardware (2026-12-13)
+
+Gerät: Raspberry Pi 5 (16 GB), Ubuntu Server 26.10 arm64, per USB-Ethernet an der Internetfreigabe eines Mac (192.168.2.0/24).
+
+Geprüft und bestanden:
+
+- `install.sh -y` komplett (Pakete, slapd mit Samba-Schema und TLS, `simplenas init`, SSSD, Samba, NFS, Avahi, wsdd-server, Docker, systemd-Dienst, Abschalten von ModemManager/wpa_supplicant/snapd/cloud-init, WLAN/Bluetooth-Overlays). Wiederholte Läufe sind idempotent.
+- Web-UI über HTTPS mit eigener CA, HTTP-Weiterleitung, Sicherheits-Header, Login als Notfall-Admin und als LDAP-Admin, alle Seiten mit echten Daten.
+- Benutzer über die API/UI anlegen: `id`/`getent` über SSSD, Home-Verzeichnis 0700 mit Skeleton, Samba-Konto mit SID (`pdbedit`), Gruppen `nas-users`/`nas-sudo`/`nas-docker`/`nas-admins`.
+- SSH-Anmeldung eines LDAP-Benutzers mit Passwort (PAM/SSSD), `sudo` über `nas-sudo` (sudo-rs), `docker ps`/`docker run` über `nas-docker`; Benutzer ohne lokale Anmeldung wird abgewiesen.
+- Freigabe mit ACL (Benutzer rw, Gruppe ro): SMB-Zugriff mit `smbclient`, Rechtevererbung (Default-ACL, Dateien 0660, Ordner 2770), NFS-Export und -Mount mit denselben Rechten, fremde Home-Freigabe wird verweigert.
+- Reboot: systemd-networkd, alle Dienste, Docker-Socket-Gruppe, Zeitsynchronisation, SSSD-Auflösung, Web-UI.
+
+Noch nicht auf Hardware getestet: USB-Wizard (Formatieren, Einhängen, Auswerfen), md-RAID, ZFS-Pools, CIFS/NFS-Netzlaufwerke als Quelle, Time Machine, Windows- und macOS-Clients, Linux-Join-Skript, `uninstall.sh`.
+
+Stolpersteine, die der Installer seitdem abfängt: Uhr ohne RTC weit in der Vergangenheit (apt lehnt Signaturen ab), dpkg-Sperre durch unattended-upgrades direkt nach dem ersten Online-Gehen, SSSD läuft als eigener Benutzer und braucht Leserechte auf die CA, Socket-aktivierte SSSD-Responder, `docker.socket` ignoriert die Gruppe aus `daemon.json`, Cloud-Images verbieten SSH-Passwortlogin, `sss_cache` steckt in `sssd-tools`, WS-Discovery heißt `wsdd-server`.
