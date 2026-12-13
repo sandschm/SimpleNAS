@@ -108,7 +108,7 @@ fi
 if [[ $REMOVE_PKGS -eq 1 ]]; then
   step "Removing packages"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get -o DPkg::Lock::Timeout=600 purge -y sssd sssd-ldap libnss-sss libpam-sss samba samba-common-bin smbclient nfs-kernel-server cifs-utils docker.io docker-compose-v2 docker-compose wsdd-server wsdd 2>/dev/null || true
+  apt-get -o DPkg::Lock::Timeout=600 purge -y sssd sssd-ldap sssd-tools libnss-sss libpam-sss samba samba-common-bin smbclient nfs-kernel-server cifs-utils docker.io docker-compose-v2 docker-compose wsdd-server wsdd 2>/dev/null || true
   apt-get -o DPkg::Lock::Timeout=600 autoremove -y >/dev/null 2>&1 || true
   sed -i -E 's/\s+sss\b//g' /etc/nsswitch.conf
 fi

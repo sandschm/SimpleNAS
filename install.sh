@@ -209,7 +209,7 @@ samba-common samba-common/workgroup string $WORKGROUP
 samba-common samba-common/do_debconf boolean false
 SEL
 
-PKGS=(slapd ldap-utils sssd sssd-ldap libnss-sss libpam-sss libpam-modules
+PKGS=(slapd ldap-utils sssd sssd-ldap sssd-tools libnss-sss libpam-sss libpam-modules
   samba samba-common-bin smbclient acl attr
   nfs-kernel-server nfs-common cifs-utils
   mdadm parted gdisk util-linux e2fsprogs xfsprogs btrfs-progs dosfstools exfatprogs ntfs-3g

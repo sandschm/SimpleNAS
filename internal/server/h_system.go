@@ -78,9 +78,18 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	out["samba"] = samba.GetStatus(ctx)
 	out["nfs"] = nfs.Status(ctx)
 	svc := map[string]string{}
-	for _, u := range []string{"slapd", "sssd", "smbd", "nmbd", "nfs-server", "docker", "avahi-daemon", "wsdd-server", "wsdd"} {
+	for _, u := range []string{"slapd", "sssd", "smbd", "nmbd", "nfs-server", "docker", "avahi-daemon"} {
 		a, _ := sysutil.UnitState(ctx, u)
 		svc[u] = a
+	}
+	// WS-Discovery: the unit is wsdd-server on newer distributions, wsdd on
+	// older ones; report whichever exists under the stable key "wsdd".
+	svc["wsdd"] = "not-found"
+	for _, u := range []string{"wsdd-server", "wsdd"} {
+		if sysutil.UnitExists(ctx, u) {
+			svc["wsdd"], _ = sysutil.UnitState(ctx, u)
+			break
+		}
 	}
 	out["services"] = svc
 	writeJSON(w, http.StatusOK, out)

@@ -23,7 +23,7 @@ Leichtgewichtiges NAS für den Raspberry Pi 4/5 mit zentraler Benutzerverwaltung
 | | |
 |---|---|
 | Hardware | Raspberry Pi 5 (empfohlen, 8 GB) oder Raspberry Pi 4 (ab 2 GB; ohne ZFS) |
-| Betriebssystem | Ubuntu Server 24.04 LTS arm64 (empfohlen) oder Raspberry Pi OS Bookworm 64-bit |
+| Betriebssystem | Ubuntu Server 24.04 LTS arm64 (empfohlen) oder neuer (getestet mit 26.10 auf einem Pi 5), oder Raspberry Pi OS Bookworm 64-bit |
 | Netzwerk | Ethernet, Internetzugang für die Paketinstallation |
 | Entwicklungsrechner (optional) | Go ≥ 1.23 und Node ≥ 18 zum Bauen; sonst baut `install.sh` auf dem Pi |
 
@@ -133,6 +133,8 @@ Tests ohne Pi: Loop-Devices (`losetup`) werden mit `SIMPLENAS_SHOW_LOOP=1` in de
 
 - Das LDAP-Verzeichnis (Benutzer, Gruppen, keine Passwort-Hashes) ist im LAN anonym lesbar, damit Clients ohne Bind-Konto funktionieren. Passwörter werden nur verschlüsselt (LDAPS/StartTLS) übertragen.
 - „Deaktiviert“ sperrt SMB, die Web-UI und die PAM-Anmeldung über SSSD (Zugriffsfilter auf die Login-Shell). Ein direkter LDAP-Bind mit dem alten Passwort bleibt technisch möglich.
+- Der Installer erlaubt in sshd Passwort-Anmeldungen (`/etc/ssh/sshd_config.d/10-simplenas.conf`), weil Verzeichnisbenutzer sich mit ihrem LDAP-Passwort per SSH anmelden sollen; Ubuntu-Cloud-Images schalten das sonst ab. Wer nur Schlüssel will, löscht die Datei und lädt sshd neu.
+- Die Uhr: Ein Pi hat keine gepufferte RTC. Der Installer stellt sie vor dem ersten `apt` per chrony/timesyncd, sonst scheitert die Paketsignaturprüfung an „not live until …“.
 - Web-Administratoren (`nas-admins`) verwalten Freigaben, Laufwerke und Dienste; sie bekommen dadurch keine Shell-Rechte, aber effektiv weitreichenden Zugriff auf Daten.
 - Der Dateimanager liefert nur Bilder, Audio/Video, PDF und Text direkt im Browser aus; alles andere wird als Download ausgeliefert, damit hochgeladene HTML-Dateien nicht im Kontext der Oberfläche laufen.
 
