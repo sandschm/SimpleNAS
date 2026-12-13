@@ -68,14 +68,38 @@ step "Stopping SimpleNAS"
 systemctl disable --now simplenas 2>/dev/null || true
 rm -f /etc/systemd/system/simplenas.service "$BIN"
 
+# Accounts install.sh took over into the directory come back as local accounts,
+# with the passwd/shadow lines (and so the passwords) from before the installation.
+if [[ -s "$STATE_DIR/local-users/passwd" ]]; then
+  step "Restoring the local accounts SimpleNAS had taken over"
+  while IFS= read -r line; do
+    n="${line%%:*}"; [[ -n "$n" ]] || continue
+    if grep -q "^$n:" /etc/passwd; then echo "    $n is already a local account"; continue; fi
+    echo "$line" >>/etc/passwd
+    s="$(grep -m1 "^$n:" "$STATE_DIR/local-users/shadow" 2>/dev/null || true)"
+    [[ -n "$s" ]] && ! grep -q "^$n:" /etc/shadow && echo "$s" >>/etc/shadow
+    echo "    restored $n (password as before the installation)"
+  done <"$STATE_DIR/local-users/passwd"
+  command -v sss_cache >/dev/null && sss_cache -E 2>/dev/null || true
+fi
+
 step "Removing managed mounts"
+# Let go of the disks first: stop exporting and serving them, then unmount.
+command -v exportfs >/dev/null && exportfs -ua 2>/dev/null || true
+systemctl stop smbd nmbd 2>/dev/null || true
+BUSY=""
 for unit in /etc/systemd/system/*.automount /etc/systemd/system/*.mount; do
   [[ -f "$unit" ]] || continue
   grep -q '^X-SimpleNAS-ID=' "$unit" || continue
   name="$(basename "$unit")"
+  where="$(sed -n 's/^Where=//p' "$unit" | head -1)"
   systemctl disable --now "$name" 2>/dev/null || true
   rm -f "$unit"
-  echo "    removed $name"
+  if [[ -n "$where" && "$name" == *.mount ]] && mountpoint -q "$where" 2>/dev/null; then
+    BUSY="$BUSY $where"; echo "    removed $name, but $where is still mounted (busy)"
+  else
+    echo "    removed $name"
+  fi
 done
 # Per-device drop-ins that shorten the boot wait for absent USB disks.
 for f in /etc/systemd/system/*.device.d/simplenas.conf; do
@@ -96,7 +120,7 @@ if command -v exportfs >/dev/null; then
   # Nothing left to export: the NFS server was only running for SimpleNAS.
   [[ -z "$(exportfs 2>/dev/null)" ]] && systemctl disable --now nfs-server 2>/dev/null && echo "    nfs-server stopped (no exports left)" || true
 fi
-rm -f /etc/sudoers.d/simplenas
+rm -f /etc/sudoers.d/simplenas /etc/sudoers.d/00-simplenas
 rm -f /etc/systemd/system/docker.service.d/simplenas.conf /etc/systemd/system/docker.socket.d/simplenas.conf
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   http_port="$(conf_value port | head -1)"
@@ -124,7 +148,7 @@ if [[ -f /etc/docker/daemon.json ]]; then
 fi
 if [[ -f /etc/samba/smb.conf ]] && grep -q 'SimpleNAS' /etc/samba/smb.conf; then
   if restore /etc/samba/smb.conf SimpleNAS; then
-    systemctl try-restart smbd nmbd 2>/dev/null || true
+    systemctl start smbd nmbd 2>/dev/null || true
   else
     # Samba was set up by SimpleNAS only: leave a harmless config and stop sharing.
     cat >/etc/samba/smb.conf <<'SMB'
@@ -212,6 +236,7 @@ if [[ $REMOVE_PKGS -eq 1 ]]; then
   sed -i -E 's/\s+sss\b//g' /etc/nsswitch.conf
 fi
 echo
+[[ -n "$BUSY" ]] && echo "Still mounted because something is using them (unmount by hand, data untouched):$BUSY"
 if [[ $PURGE -eq 1 ]]; then
   echo "SimpleNAS removed including the directory. Shares on data disks were left untouched$([[ $DELETE_HOMES -eq 1 ]] || echo "; home directories under $HOME_BASE remain")."
 else

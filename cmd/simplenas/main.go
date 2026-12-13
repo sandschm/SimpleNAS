@@ -34,6 +34,9 @@ Commands:
       --local-admin-password PASS   set the emergency admin password
       --local-admin-password-stdin  read it from stdin
   render                regenerate smb.conf and NFS exports from the stored shares
+  migrate-users         take the local login accounts of this host over into the directory
+      --dry-run                     only list what would be taken over
+      --only NAME[,NAME]            restrict to these accounts
   certs                 create the CA and server certificate if missing and hand them to slapd
   hash-password         print a bcrypt hash for config.yaml local_admin.password_hash
   version               print the version
@@ -100,6 +103,39 @@ func main() {
 		}
 		ensureCerts(cfg)
 		fmt.Println("✔ TLS certificates ready")
+	case "migrate-users":
+		fs := flag.NewFlagSet("migrate-users", flag.ExitOnError)
+		dry := fs.Bool("dry-run", false, "only list what would be taken over")
+		only := fs.String("only", "", "comma-separated account names; default: all regular local accounts")
+		_ = fs.Parse(args)
+		if !sysutil.IsRoot() {
+			fatal(fmt.Errorf("migrate-users must run as root"))
+		}
+		srv := server.New(cfg, Version, logger)
+		_, _, usersSvc := srv.Services()
+		var names []string
+		if *only != "" {
+			names = strings.Split(*only, ",")
+		}
+		results, err := usersSvc.MigrateLocal(context.Background(), *dry, usersSvc.RecordDir(), names)
+		if err != nil {
+			fatal(err)
+		}
+		if len(results) == 0 {
+			fmt.Println("no local login accounts to take over")
+		}
+		failed := 0
+		for _, r := range results {
+			if r.Err != nil {
+				failed++
+				fmt.Printf("✘ %s (uid %d): %v\n", r.Name, r.UID, r.Err)
+			} else {
+				fmt.Printf("✔ %s (uid %d): %s\n", r.Name, r.UID, r.Status)
+			}
+		}
+		if failed > 0 {
+			os.Exit(1)
+		}
 	case "render":
 		srv := server.New(cfg, Version, logger)
 		_, shares, _ := srv.Services()

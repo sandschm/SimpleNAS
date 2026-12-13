@@ -40,6 +40,7 @@ export default {
     flags: 'Berechtigungen', admin: 'Administrator', adminHint: 'Voller Zugriff auf diese Weboberfläche',
     sudo: 'sudo', sudoHint: 'Darf sudo auf dem NAS und angebundenen Clients nutzen', docker: 'Docker',
     dockerHint: 'Darf den Docker-Socket nutzen', localLogin: 'Lokale Anmeldung', localLoginHint: 'Darf sich per SSH/Konsole anmelden',
+    noSmbPassword: 'SMB: Passwort setzen', noSmbPasswordHint: 'Vom NAS übernommenes lokales Konto: Für den Zugriff auf Freigaben muss einmal ein neues Passwort gesetzt werden.',
     disabledHint: 'Konto für SMB, Anmeldung und Weboberfläche gesperrt', groups: 'Weitere Gruppen', noGroups: 'Keine weiteren Gruppen',
     passwordSet: 'Passwort gesetzt', setPassword: 'Passwort setzen', setPasswordFor: 'Passwort für {name} setzen',
     deleteUser: 'Benutzer löschen', deleteConfirm: 'Benutzer "{name}" löschen? Freigaben verlieren den Eintrag für diesen Benutzer.',

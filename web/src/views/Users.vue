@@ -176,6 +176,7 @@ function toggleIn(list: string[], v: string) {
               <span v-if="u.sudo" class="badge warn"><Terminal /> sudo</span>
               <span v-if="u.docker" class="badge"><Container /> Docker</span>
               <span v-if="u.local_login" class="badge success"><LogIn /> {{ t('users.localLogin') }}</span>
+              <span v-if="!u.smb_password" class="badge warn" :title="t('users.noSmbPasswordHint')"><KeyRound /> {{ t('users.noSmbPassword') }}</span>
             </div>
           </td>
           <td><div class="chip-list"><span v-for="g in u.groups.filter((x: string) => customGroups.some((c) => c.name === x))" :key="g" class="badge">{{ g }}</span></div></td>

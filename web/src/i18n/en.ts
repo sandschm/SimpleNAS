@@ -40,6 +40,7 @@ export default {
     flags: 'Permissions', admin: 'Administrator', adminHint: 'Full access to this web UI',
     sudo: 'sudo', sudoHint: 'May use sudo on the NAS and joined clients', docker: 'Docker',
     dockerHint: 'May use the Docker socket', localLogin: 'Local login', localLoginHint: 'May log in via SSH/console',
+    noSmbPassword: 'SMB: set password', noSmbPasswordHint: 'Local account taken over from the NAS: set a new password once before using shares.',
     disabledHint: 'Account locked for SMB, login and web UI', groups: 'Additional groups', noGroups: 'No additional groups',
     passwordSet: 'Password set', setPassword: 'Set password', setPasswordFor: 'Set password for {name}',
     deleteUser: 'Delete user', deleteConfirm: 'Delete user "{name}"? Shares referencing this user lose the entry.',

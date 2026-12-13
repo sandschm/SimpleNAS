@@ -53,6 +53,7 @@ type User struct {
 	LocalLogin  bool     `json:"local_login"`
 	Disabled    bool     `json:"disabled"`
 	PasswordSet int64    `json:"password_set"`
+	SMBPassword bool     `json:"smb_password"` // sambaNTPassword present (false for taken-over local accounts until a password is set)
 }
 
 // Group is a POSIX group.
@@ -322,7 +323,7 @@ func (c *Client) EnsureBase() (string, error) {
 // ---------------------------------------------------------------- users
 
 var userAttrs = []string{"uid", "uidNumber", "gidNumber", "cn", "displayName", "mail",
-	"homeDirectory", "loginShell", "sambaAcctFlags", "sambaPwdLastSet"}
+	"homeDirectory", "loginShell", "sambaAcctFlags", "sambaPwdLastSet", "sambaNTPassword"}
 
 func (c *Client) entryToUser(e *goldap.Entry, groups []string) *User {
 	u := &User{
@@ -339,6 +340,7 @@ func (c *Client) entryToUser(e *goldap.Entry, groups []string) *User {
 	u.UID, _ = strconv.Atoi(e.GetAttributeValue("uidNumber"))
 	u.GID, _ = strconv.Atoi(e.GetAttributeValue("gidNumber"))
 	u.PasswordSet, _ = strconv.ParseInt(e.GetAttributeValue("sambaPwdLastSet"), 10, 64)
+	u.SMBPassword = e.GetAttributeValue("sambaNTPassword") != ""
 	flags := e.GetAttributeValue("sambaAcctFlags")
 	u.Disabled = strings.Contains(flags, "D")
 	u.LocalLogin = u.Shell != "" && u.Shell != c.cfg.LDAP.NoLoginShell && !strings.HasSuffix(u.Shell, "/false")
@@ -602,6 +604,95 @@ func (c *Client) CreateUser(spec UserSpec) (*User, error) {
 		return nil, fmt.Errorf("add user: %w", err)
 	}
 	if err := c.setGroups(conn, spec.Username, c.effectiveGroups(spec)); err != nil {
+		return nil, err
+	}
+	return c.GetUser(spec.Username)
+}
+
+// ImportSpec describes a local account that is taken over into the directory.
+// Unlike UserSpec it keeps the numeric ids, home, shell and the crypt(3)
+// password hash of the account, so file ownership and logins keep working.
+type ImportSpec struct {
+	Username    string
+	DisplayName string
+	UID         int
+	Home, Shell string
+	CryptHash   string // hash from /etc/shadow; "" leaves the account without a password
+	Admin       bool
+	Sudo        bool
+	Docker      bool
+}
+
+// ImportUser adds a directory entry for an existing local account. slapd
+// verifies {CRYPT} hashes with the system crypt(3), so the old password keeps
+// working for SSH, sudo and the web UI. SMB needs an NT hash that cannot be
+// derived from a crypt hash, so sambaNTPassword stays unset until a password
+// is set through SimpleNAS. The primary group becomes the users group like
+// for every other account: Samba (ldapsam:trusted) insists on a directory
+// group there, and a local private group cannot be one.
+func (c *Client) ImportUser(spec ImportSpec) (*User, error) {
+	if !ValidName(spec.Username) {
+		return nil, ErrInvalidName
+	}
+	if spec.UID <= 0 || spec.Home == "" || spec.Shell == "" {
+		return nil, errors.New("import: uid, home and shell are required")
+	}
+	c.createMu.Lock()
+	defer c.createMu.Unlock()
+	conn, err := c.adminConn()
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if _, err := c.findUser(conn, spec.Username); err == nil {
+		return nil, ErrExists
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	sid, err := c.domainSIDConn(conn)
+	if err != nil {
+		return nil, err
+	}
+	usersGroup, err := c.findGroup(conn, c.cfg.LDAP.UsersGroup)
+	if err != nil {
+		return nil, fmt.Errorf("users group %s: %w", c.cfg.LDAP.UsersGroup, err)
+	}
+	gid, _ := strconv.Atoi(usersGroup.GetAttributeValue("gidNumber"))
+	now := time.Now().Unix()
+	cn, sn, given := splitName(spec.DisplayName, spec.Username)
+
+	add := goldap.NewAddRequest(c.userDN(spec.Username), nil)
+	add.Attribute("objectClass", []string{"top", "person", "organizationalPerson", "inetOrgPerson",
+		"posixAccount", "shadowAccount", "sambaSamAccount"})
+	add.Attribute("uid", []string{spec.Username})
+	add.Attribute("cn", []string{cn})
+	add.Attribute("sn", []string{sn})
+	if given != "" {
+		add.Attribute("givenName", []string{given})
+	}
+	add.Attribute("displayName", []string{cn})
+	add.Attribute("uidNumber", []string{strconv.Itoa(spec.UID)})
+	add.Attribute("gidNumber", []string{strconv.Itoa(gid)})
+	add.Attribute("homeDirectory", []string{spec.Home})
+	add.Attribute("loginShell", []string{spec.Shell})
+	if spec.CryptHash != "" {
+		add.Attribute("userPassword", []string{"{CRYPT}" + spec.CryptHash})
+	}
+	add.Attribute("shadowLastChange", []string{strconv.FormatInt(now/86400, 10)})
+	add.Attribute("shadowMax", []string{"99999"})
+	add.Attribute("shadowWarning", []string{"7"})
+	add.Attribute("sambaSID", []string{fmt.Sprintf("%s-%d", sid, UserRID(spec.UID))})
+	add.Attribute("sambaPrimaryGroupSID", []string{fmt.Sprintf("%s-%d", sid, RIDDomainUsers)})
+	add.Attribute("sambaAcctFlags", []string{acctFlags(false)})
+	add.Attribute("sambaPwdLastSet", []string{"0"})
+	if err := conn.Add(add); err != nil {
+		if goldap.IsErrorWithCode(err, goldap.LDAPResultEntryAlreadyExists) {
+			return nil, ErrExists
+		}
+		return nil, fmt.Errorf("add user: %w", err)
+	}
+	groups := c.effectiveGroups(UserSpec{Admin: spec.Admin, Sudo: spec.Sudo, Docker: spec.Docker})
+	if err := c.setGroups(conn, spec.Username, groups); err != nil {
 		return nil, err
 	}
 	return c.GetUser(spec.Username)

@@ -68,6 +68,10 @@ Am Ende zeigt das Skript URL, Notfall-Admin-Passwort, LDAP-Basis und CA-Pfad. Da
 2. Unter **Benutzer** einen eigenen Benutzer mit Flag *Administrator* anlegen und sich damit anmelden. Der Notfall-Admin bleibt für den Fall, dass LDAP nicht läuft.
 3. **Speicher → USB-Laufwerk freigeben** oder **Freigaben → Neue Freigabe**.
 
+### Lokale Benutzerkonten
+
+Der Installer übernimmt die vorhandenen Login-Konten des Pi (UID 1000 bis 60000, also nicht root und keine Systemkonten) in das Verzeichnis: gleiche UID, gleiches Home, gleiche Shell und derselbe Passwort-Hash, so dass SSH-Schlüssel, Dateibesitz, sudo und die Web-Anmeldung unverändert weiter funktionieren. Wer lokal in `sudo` ist, wird NAS-Administrator mit sudo-Recht, wer in `docker` ist, kommt in `nas-docker`. Die primäre Gruppe wird wie bei allen NAS-Benutzern `nas-users`; die alte private Gruppe bleibt als Zusatzgruppe erhalten. Danach gibt es das Konto nur noch im Verzeichnis. Zwei Einschränkungen: Für SMB muss einmal ein neues Passwort in der UI gesetzt werden (aus dem Linux-Hash lässt sich kein NT-Hash ableiten), und die Anmeldung hängt ab dann an SSSD und slapd. Mit `--keep-local-users` unterbleibt die Übernahme; `sudo simplenas migrate-users --dry-run` zeigt, was passieren würde. Die ursprünglichen `passwd`/`shadow`-Zeilen liegen in `/var/lib/simplenas/local-users/`, und `uninstall.sh` legt die Konten damit wieder lokal an, mit dem Passwort von vor der Installation.
+
 ### Deinstallation
 
 ```bash
@@ -77,7 +81,7 @@ sudo ./uninstall.sh --purge --remove-packages --restore-services
 sudo ./uninstall.sh --purge --delete-homes  # zusätzlich die Home-Verzeichnisse der NAS-Benutzer
 ```
 
-Ohne Optionen beendet das Skript alle Freigaben und eingehängten Laufwerke, stoppt Samba, NFS, WS-Discovery und den LDAP-Server und nimmt die Verzeichnisanmeldung vom System (SSSD samt Passwort-Cache, `nsswitch.conf`, PAM, sudoers, SSH- und Docker-Drop-ins, CA im Trust-Store). Die NAS-Benutzer sind danach auf dem Pi nicht mehr bekannt; `install.sh` stellt sie aus dem erhaltenen Verzeichnis wieder her, ebenso Freigaben und Mounts aus `/var/lib/simplenas`.
+Ohne Optionen stellt das Skript zuerst die übernommenen lokalen Konten wieder her, beendet dann alle Freigaben und hängt die SimpleNAS-Laufwerke aus (Samba und NFS werden vorher gestoppt; ein noch belegter Mount wird gemeldet und bleibt eingehängt), stoppt Samba, NFS, WS-Discovery und den LDAP-Server und nimmt die Verzeichnisanmeldung vom System (SSSD samt Passwort-Cache, `nsswitch.conf`, PAM, sudoers, SSH- und Docker-Drop-ins, CA im Trust-Store). Die NAS-Benutzer sind danach auf dem Pi nicht mehr bekannt; `install.sh` stellt sie aus dem erhaltenen Verzeichnis wieder her, ebenso Freigaben und Mounts aus `/var/lib/simplenas`.
 
 `--remove-packages` entfernt genau die Pakete, die `install.sh` auf diesem System neu installiert hat (Liste in `/etc/simplenas/installed-packages`); Docker wird dabei nur entfernt, nicht gepurgt, weil Ubuntus `docker.io`-Purge `/var/lib/docker` mit allen Images und Volumes löscht. Vorgefundene Konfigurationsdateien (`smb.conf`, `ldap.conf`, `daemon.json`) kommen aus der Sicherung `*.simplenas-orig` zurück. Home-Verzeichnisse werden nur mit `--delete-homes` gelöscht, Daten auf Laufwerken nie.
 

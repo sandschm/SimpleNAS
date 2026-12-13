@@ -26,6 +26,7 @@ NO_DOCKER=0
 WITH_ZFS=auto
 FORCE_BUILD=0
 ASSUME_YES=0
+KEEP_LOCAL_USERS=0
 DISABLE_SERVICES=1
 
 usage() {
@@ -43,6 +44,8 @@ Usage: sudo ./install.sh [options]
                          triggerhappy, hciuart, Bluetooth, Wi-Fi, snapd and cloud-init)
   --no-docker            skip Docker installation
   --with-zfs / --no-zfs  force ZFS tools on/off (default: on for Ubuntu, off for Raspberry Pi OS)
+  --keep-local-users     leave the local login accounts alone (default: take them over into the directory,
+                         keeping uid, home, shell and password; uninstall.sh restores them)
   --build                build the binary on this machine even if build/simplenas-linux-arm64 exists
   -y, --yes              non-interactive
 USAGE
@@ -61,6 +64,7 @@ while [[ $# -gt 0 ]]; do
     --keep-bluetooth) KEEP_BT=1; shift;;
     --no-disable-services) DISABLE_SERVICES=0; shift;;
     --no-docker) NO_DOCKER=1; shift;;
+    --keep-local-users) KEEP_LOCAL_USERS=1; shift;;
     --with-zfs) WITH_ZFS=1; shift;;
     --no-zfs) WITH_ZFS=0; shift;;
     --build) FORCE_BUILD=1; shift;;
@@ -579,12 +583,41 @@ else
   rm -f /etc/ssh/sshd_config.d/10-simplenas.conf
   warn "sshd configuration test failed; password login for LDAP users not enabled"
 fi
-cat >/etc/sudoers.d/simplenas <<SUDO
+# Named 00-… so that more specific rules in later files (per-user NOPASSWD
+# entries, for example) keep winning over this general group rule.
+rm -f /etc/sudoers.d/simplenas
+cat >/etc/sudoers.d/00-simplenas <<SUDO
 # Managed by SimpleNAS: members of the LDAP group nas-sudo may use sudo
 %nas-sudo ALL=(ALL:ALL) ALL
 SUDO
-chmod 0440 /etc/sudoers.d/simplenas
+chmod 0440 /etc/sudoers.d/00-simplenas
 info "sssd running; group nas-sudo may use sudo"
+
+# ----------------------------------------------------------------- local accounts
+MIGRATED=""
+if [[ $KEEP_LOCAL_USERS -eq 0 ]]; then
+  step "Taking the local login accounts over into the directory"
+  plan="$("$BIN" migrate-users --dry-run 2>>"$LOG" || true)"
+  if [[ -z "$plan" || "$plan" == "no local login accounts to take over" ]]; then
+    info "no local login accounts to take over"
+  else
+    echo "$plan" | sed 's/^/    /'
+    echo "    They keep uid, home, shell and password (SSH, sudo, web UI); SMB works once a new password is set in SimpleNAS."
+    echo "    uninstall.sh puts them back as local accounts. Skip with --keep-local-users."
+    go=1
+    if [[ $ASSUME_YES -ne 1 ]]; then read -r -p "    Take them over now? [Y/n] " ans; [[ -z "$ans" || "$ans" =~ ^[Yy] ]] || go=0; fi
+    if [[ $go -eq 1 ]]; then
+      if out="$("$BIN" migrate-users 2>>"$LOG")"; then
+        echo "$out" | sed 's/^/    /'
+        MIGRATED="$(echo "$out" | awk '/^✔/ && /taken over/ {print $2}' | tr '\n' ' ')"
+      else
+        echo "$out" | sed 's/^/    /'; warn "some accounts were not taken over (local accounts kept); see $LOG"
+      fi
+    else
+      info "local accounts left alone"
+    fi
+  fi
+fi
 
 # ----------------------------------------------------------------- samba / nfs / avahi
 step "Enabling Samba, NFS and mDNS"
@@ -718,5 +751,6 @@ echo "  LDAP secret:   $SECRET   CA certificate: $CONF_DIR/tls/ca.crt"
 echo "  SMB:           \\\\${IP:-<ip>}\\<share>   workgroup $WORKGROUP, NetBIOS $NETBIOS"
 echo
 echo "  Next: open the web UI, create users under 'Users' (admin flag = nas-admins), then shares or run the USB wizard."
+[[ -n "$MIGRATED" ]] && echo "  Taken over from this host: ${MIGRATED}(same passwords; set a new password in 'Users' before using SMB)."
 [[ $DISABLE_SERVICES -eq 1 && ( $KEEP_WIFI -eq 0 || $KEEP_BT -eq 0 ) ]] && echo "  A reboot applies the Wi-Fi/Bluetooth hardware switch-off."
 echo

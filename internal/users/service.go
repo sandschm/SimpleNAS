@@ -124,6 +124,8 @@ func (s *Service) Delete(name string, deleteHome bool) error {
 		return err
 	}
 	flushCache()
+	// A deleted account must not come back as a local account on uninstall.
+	forgetLocalRecord(s.RecordDir(), name)
 	if deleteHome && u.Home != "" && s.isInsideHomeBase(u.Home) {
 		return os.RemoveAll(u.Home)
 	}
