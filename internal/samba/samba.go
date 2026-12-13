@@ -90,7 +90,7 @@ func Render(cfg *config.Config, shares []Share) string {
 	w("   fruit:wipe_intentionally_left_blank_rfork = yes")
 	w("   fruit:delete_empty_adfiles = yes")
 	w("   fruit:zero_file_id = yes")
-	w("   hide files = /.recycle/")
+	w("   hide files = /.recycle/lost+found/")
 	if cfg.Samba.HomesShare {
 		w("")
 		w("[homes]")

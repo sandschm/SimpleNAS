@@ -60,6 +60,14 @@ type FormatResult struct {
 	Pool   string `json:"pool,omitempty"`
 }
 
+// RefreshUdev makes udev re-probe a block device. Some mkfs tools (mkfs.exfat,
+// mkfs.vfat) do not cause a change event, so lsblk keeps showing no
+// filesystem and /dev/disk/by-uuid has no link until the next replug.
+func RefreshUdev(ctx context.Context, dev string) {
+	_, _ = sysutil.Run(ctx, "udevadm", "trigger", "--action=change", dev)
+	_, _ = sysutil.Run(ctx, "udevadm", "settle")
+}
+
 // Format wipes a disk, partition or RAID device and creates a filesystem.
 func Format(ctx context.Context, req FormatRequest, managedDevices map[string]string) (*FormatResult, error) {
 	devs, err := ListBlockDevices(ctx)
@@ -135,7 +143,7 @@ func Format(ctx context.Context, req FormatRequest, managedDevices map[string]st
 	if err := mkfs(ctx, fstype, target, label); err != nil {
 		return nil, err
 	}
-	_, _ = sysutil.Run(ctx, "udevadm", "settle")
+	RefreshUdev(ctx, target)
 	res := &FormatResult{Device: target, FSType: fstype, Label: label}
 	for i := 0; i < 20 && res.UUID == ""; i++ {
 		res.UUID = BlkidUUID(ctx, target)

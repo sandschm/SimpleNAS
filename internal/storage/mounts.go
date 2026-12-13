@@ -325,6 +325,15 @@ func (m *Manager) Create(ctx context.Context, req MountRequest) (*Mount, error) 
 		if bd.System {
 			return nil, errors.New("refusing to touch a system device")
 		}
+		if bd.FSType == "" && BlkidType(ctx, dev) != "" {
+			// udev has not picked up a fresh filesystem yet; re-probe and look again.
+			RefreshUdev(ctx, dev)
+			if devs, err = ListBlockDevices(ctx); err == nil {
+				if again := FindDevice(devs, dev); again != nil {
+					bd = again
+				}
+			}
+		}
 		if bd.FSType == "" || bd.RaidMember || bd.ZFSMember || bd.FSType == "LVM2_member" || bd.FSType == "crypto_LUKS" {
 			return nil, fmt.Errorf("device %s has no mountable filesystem (%s)", dev, bd.FSType)
 		}
@@ -499,7 +508,49 @@ func (m *Manager) writeUnits(mt *Mount, unitType string, _ any) error {
 			return err
 		}
 	}
+	if p := m.deviceDropIn(mt); p != "" {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		if err := sysutil.WriteFileAtomic(p, []byte(deviceDropInText), 0o644); err != nil {
+			return err
+		}
+	}
 	return sysutil.SystemctlDaemonReload(context.Background())
+}
+
+// deviceDropInText shortens the wait for a disk that is not plugged in at
+// boot: systemd would otherwise hold the boot for DefaultDeviceTimeoutSec
+// (90 s) before giving up on the mount.
+const deviceDropInText = `# Managed by SimpleNAS: do not hold up the boot for an absent USB disk.
+[Unit]
+JobRunningTimeoutSec=15s
+`
+
+// deviceUnitFor returns the systemd device unit behind a UUID= source
+// (dev-disk-by\x2duuid-<uuid>.device), or "" for other sources.
+func deviceUnitFor(source string) string {
+	uuid := strings.TrimPrefix(source, "UUID=")
+	if uuid == "" || uuid == source {
+		return ""
+	}
+	out, err := sysutil.Run(context.Background(), "systemd-escape", "-p", "--suffix=device", "/dev/disk/by-uuid/"+uuid)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// deviceDropIn is the path of the per-device drop-in for a disk mount.
+func (m *Manager) deviceDropIn(mt *Mount) string {
+	if mt.Kind != KindDisk {
+		return ""
+	}
+	u := deviceUnitFor(mt.Source)
+	if u == "" {
+		return ""
+	}
+	return filepath.Join(m.cfg.Storage.UnitDir, u+".d", "simplenas.conf")
 }
 
 func (m *Manager) activate(ctx context.Context, mt *Mount) error {
@@ -595,6 +646,10 @@ func (m *Manager) Remove(ctx context.Context, id string, export bool) (*Mount, e
 			_ = os.Remove(m.unitPath(mt, ".automount"))
 		}
 		_ = os.Remove(m.unitPath(mt, ".mount"))
+		if p := m.deviceDropIn(mt); p != "" {
+			_ = os.Remove(p)
+			_ = os.Remove(filepath.Dir(p)) // only when empty
+		}
 		_ = sysutil.SystemctlDaemonReload(ctx)
 	}
 	if mt.Kind == KindCIFS {

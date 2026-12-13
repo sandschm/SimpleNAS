@@ -158,7 +158,8 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 1rem 0; }
   box-shadow: var(--shadow);
   padding: 1.1rem 1.2rem;
 }
-.card.pad-0 { padding: 0; overflow: hidden; }
+/* Tables inside padless cards scroll sideways instead of clipping their action buttons. */
+.card.pad-0 { padding: 0; overflow-x: auto; overflow-y: hidden; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.9rem; }
 .card-head h2 { display: flex; align-items: center; gap: 0.5rem; }
 .card-head h2 svg { width: 18px; height: 18px; color: var(--accent); }
