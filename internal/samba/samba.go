@@ -70,9 +70,17 @@ func Render(cfg *config.Config, shares []Share) string {
 	w("   multicast dns register = yes")
 	w("   ea support = yes")
 	w("   store dos attributes = yes")
+	// DOS attributes live in the user.DOSATTRIB xattr; never map them onto
+	// Unix permission bits (the archive bit would turn every new file 0744).
+	w("   map archive = no")
+	w("   map hidden = no")
+	w("   map system = no")
+	w("   map readonly = no")
 	w("   map acl inherit = yes")
-	w("   inherit acls = yes")
-	w("   inherit permissions = yes")
+	// With "inherit acls = yes" Samba creates files mode 0777 so that default
+	// ACLs apply unmasked, which turns every new file executable. The kernel
+	// propagates default ACLs anyway; create/directory mask set the mask.
+	w("   inherit acls = no")
 	w("   vfs objects = catia fruit streams_xattr")
 	w("   fruit:metadata = stream")
 	w("   fruit:model = MacSamba")

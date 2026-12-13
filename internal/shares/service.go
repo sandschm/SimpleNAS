@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -204,7 +205,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*Share, error) {
 		if !spec.CreateDir {
 			return nil, fmt.Errorf("directory %s does not exist", spec.Path)
 		}
-		if err := os.MkdirAll(spec.Path, 0o770|os.ModeSetgid); err != nil {
+		if err := createShareDir(spec.Path); err != nil {
 			return nil, err
 		}
 	} else if !st.IsDir() {
@@ -253,7 +254,7 @@ func (s *Service) Update(ctx context.Context, id string, spec Spec) (*Share, err
 		if !spec.CreateDir {
 			return nil, fmt.Errorf("directory %s does not exist", spec.Path)
 		}
-		if err := os.MkdirAll(spec.Path, 0o770|os.ModeSetgid); err != nil {
+		if err := createShareDir(spec.Path); err != nil {
 			return nil, err
 		}
 	} else if !st.IsDir() {
@@ -413,6 +414,20 @@ func (s *Service) apply(ctx context.Context, list []*Share) error {
 		s.OnApply(err)
 	}
 	return err
+}
+
+// createShareDir creates the share root. Parents that do not exist yet are
+// created world-traversable (0755); without the execute bit on every path
+// component no user could reach the share, however good its own ACL is. The
+// share directory itself gets its final mode and ACL from applyPermissions.
+func createShareDir(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := os.Mkdir(path, 0o770|os.ModeSetgid); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return nil
 }
 
 // applyPermissions sets ownership, mode and POSIX ACLs on the share root.

@@ -78,6 +78,23 @@ warn() { echo "${c_yellow}    ! $*${c_off}"; }
 die()  { echo "${c_red}error: $*${c_off}" >&2; exit 1; }
 run()  { "$@" >>"$LOG" 2>&1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+# Random alphanumeric string. Every stage reads its whole input, so nothing
+# gets SIGPIPE under `set -o pipefail` (tr | head -c would).
+rand_alnum() { head -c "$(( $1 * 3 ))" /dev/urandom | base64 -w0 | tr -dc 'A-Za-z0-9' | cut -c1-"$1"; }
+clock_synced() { [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == yes ]]; }
+# unattended-upgrades starts as soon as a freshly booted system gets online and
+# holds the dpkg lock for minutes; wait for it instead of failing.
+apt_wait() {
+  local waited=0
+  have fuser || return 0
+  while fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock >/dev/null 2>&1; do
+    [[ $waited -eq 0 ]] && info "waiting for another package manager (unattended-upgrades?) to finish ..."
+    sleep 5; waited=$((waited+5))
+    [[ $waited -ge 1800 ]] && die "the dpkg lock is still held after 30 minutes"
+  done
+  [[ $waited -gt 0 ]] && info "package manager is free again (waited ${waited}s)" || true
+}
+apt_get() { apt-get -o DPkg::Lock::Timeout=900 "$@"; }
 unit_exists() { systemctl list-unit-files --no-legend "$1" 2>/dev/null | grep -q .; }
 pkg_available() { apt-cache show "$1" >/dev/null 2>&1; }
 pkg_installed() { dpkg -s "$1" >/dev/null 2>&1; }
@@ -108,7 +125,7 @@ NETBIOS="$(echo "$NETBIOS" | tr '[:lower:]' '[:upper:]')"
 WORKGROUP="$(echo "$WORKGROUP" | tr '[:lower:]' '[:upper:]')"
 if [[ -z "$DOMAIN" ]]; then
   if [[ -f "$CONF" ]]; then
-    DOMAIN="$(grep -E '^\s*base_dn:' "$CONF" | head -1 | sed -E 's/.*base_dn:\s*//; s/dc=//g; s/,/./g; s/\s//g; s/"//g')"
+    DOMAIN="$(grep -m1 -E '^\s*base_dn:' "$CONF" | sed -E 's/.*base_dn:\s*//; s/dc=//g; s/,/./g; s/\s//g; s/"//g' || true)"
   fi
   [[ -n "$DOMAIN" ]] || DOMAIN="$(hostname -d 2>/dev/null || true)"
   [[ -n "$DOMAIN" && "$DOMAIN" == *.* ]] || DOMAIN="simplenas.lan"
@@ -116,7 +133,7 @@ fi
 BASE_DN="dc=$(echo "$DOMAIN" | sed 's/\./,dc=/g')"
 ADMIN_DN="cn=admin,$BASE_DN"
 if [[ -f "$CONF" ]]; then
-  existing_nb="$(grep -E '^\s*netbios_name:' "$CONF" | head -1 | sed -E 's/.*netbios_name:\s*//; s/\s//g; s/"//g')"
+  existing_nb="$(grep -m1 -E '^\s*netbios_name:' "$CONF" | sed -E 's/.*netbios_name:\s*//; s/\s//g; s/"//g' || true)"
   [[ -n "$existing_nb" ]] && NETBIOS="$existing_nb"
 fi
 
@@ -140,18 +157,37 @@ if [[ $ASSUME_YES -ne 1 ]]; then
   [[ -z "$ans" || "$ans" =~ ^[Yy] ]] || exit 1
 fi
 
+# ----------------------------------------------------------------- clock
+# A Pi has no battery-backed RTC: after a long power-off the clock is in the
+# past and apt rejects repository signatures as "not live until ...".
+if ! clock_synced; then
+  step "Synchronising the system clock"
+  if have chronyc; then
+    chronyc burst 4/4 >>"$LOG" 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8; do
+      sleep 2; chronyc makestep >>"$LOG" 2>&1 || true
+      clock_synced && break
+    done
+  elif unit_exists systemd-timesyncd.service; then
+    systemctl restart systemd-timesyncd >>"$LOG" 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8; do sleep 2; clock_synced && break; done
+  fi
+  if clock_synced; then info "clock synchronised: $(date)"; else warn "clock not synchronised ($(date)); apt may reject repository signatures"; fi
+fi
+
 # ----------------------------------------------------------------- packages
 step "Installing packages"
 export DEBIAN_FRONTEND=noninteractive
 export APT_LISTCHANGES_FRONTEND=none
-run apt-get update -y
+apt_wait
+run apt_get update -y
 
 # Secret for the LDAP admin (rootdn). Generated once, reused on re-runs.
-install -d -m 0750 "$CONF_DIR"
+install -d -m 0755 "$CONF_DIR"; chmod 0755 "$CONF_DIR"
 if [[ ! -s "$SECRET" ]]; then
-  tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32 >"$SECRET"
-  chmod 600 "$SECRET"
+  ( umask 077; printf '%s' "$(rand_alnum 32)" >"$SECRET" )
 fi
+chmod 600 "$SECRET"
 LDAP_PW="$(cat "$SECRET")"
 
 if ! pkg_installed slapd; then
@@ -179,22 +215,24 @@ PKGS=(slapd ldap-utils sssd sssd-ldap libnss-sss libpam-sss libpam-modules
   mdadm parted gdisk util-linux e2fsprogs xfsprogs btrfs-progs dosfstools exfatprogs ntfs-3g
   avahi-daemon avahi-utils ca-certificates curl openssl jq rsync)
 [[ $NO_DOCKER -eq 1 ]] || PKGS+=(docker.io)
-run apt-get install -y --no-install-recommends "${PKGS[@]}"
-for opt in samba-vfs-modules wsdd smartmontools; do
-  pkg_available "$opt" && run apt-get install -y --no-install-recommends "$opt" || true
-done
+run apt_get install -y --no-install-recommends "${PKGS[@]}"
+pkg_available samba-vfs-modules && { run apt_get install -y --no-install-recommends samba-vfs-modules || true; }
+# WS-Discovery for Windows network browsing: newer distributions ship the
+# systemd unit in wsdd-server, older ones in wsdd itself.
+if pkg_available wsdd-server; then run apt_get install -y --no-install-recommends wsdd-server || true
+elif pkg_available wsdd; then run apt_get install -y --no-install-recommends wsdd || true; fi
 if [[ $NO_DOCKER -eq 0 ]]; then
-  if pkg_available docker-compose-v2; then run apt-get install -y --no-install-recommends docker-compose-v2
-  elif pkg_available docker-compose; then run apt-get install -y --no-install-recommends docker-compose; warn "docker-compose-v2 not available; installed legacy docker-compose (v1)"
+  if pkg_available docker-compose-v2; then run apt_get install -y --no-install-recommends docker-compose-v2
+  elif pkg_available docker-compose; then run apt_get install -y --no-install-recommends docker-compose; warn "docker-compose-v2 not available; installed legacy docker-compose (v1)"
   fi
 fi
 if [[ $WITH_ZFS -eq 1 ]]; then
   if [[ $OS == ubuntu ]]; then
-    run apt-get install -y --no-install-recommends zfsutils-linux || warn "zfsutils-linux could not be installed"
+    run apt_get install -y --no-install-recommends zfsutils-linux || warn "zfsutils-linux could not be installed"
   else
     if pkg_available zfs-dkms; then
       warn "building ZFS via DKMS on Raspberry Pi OS (this takes a long time and needs kernel headers)"
-      run apt-get install -y raspberrypi-kernel-headers zfs-dkms zfsutils-linux || warn "ZFS build failed; continuing without ZFS"
+      run apt_get install -y raspberrypi-kernel-headers zfs-dkms zfsutils-linux || warn "ZFS build failed; continuing without ZFS"
     else
       warn "zfs-dkms not available (enable the 'contrib' component); continuing without ZFS"
     fi
@@ -226,7 +264,7 @@ else
     [[ $gmaj -gt 1 || ( $gmaj -eq 1 && $gmin -ge 23 ) ]] && need_go=0
   fi
   if [[ $need_go -eq 1 ]]; then
-    GOVER="$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -1)"
+    GOVER="$(curl -fsSL 'https://go.dev/VERSION?m=text' | sed -n 1p)"
     goarch=arm64; [[ "$ARCH" == x86_64 ]] && goarch=amd64; [[ "$ARCH" == armv7l ]] && goarch=armv6l
     info "installing Go toolchain $GOVER to /usr/local/go"
     curl -fsSL "https://go.dev/dl/${GOVER}.linux-${goarch}.tar.gz" -o /tmp/go.tgz
@@ -240,7 +278,10 @@ fi
 
 # ----------------------------------------------------------------- config
 step "Writing configuration"
-install -d -m 0750 "$STATE_DIR" "$CONF_DIR/tls" "$CONF_DIR/credentials"
+install -d -m 0750 "$STATE_DIR" "$CONF_DIR/credentials"
+# sssd runs as its own user and must read the CA, so tls/ is world-readable;
+# the private keys are 0600.
+install -d -m 0755 "$CONF_DIR/tls"; chmod 0755 "$CONF_DIR/tls"
 install -d -m 0755 "$HOME_BASE" /media/simplenas
 if [[ ! -f "$CONF" ]]; then
   cat >"$CONF" <<YAML
@@ -300,7 +341,7 @@ local_admin:
 session:
   ttl_hours: 12
 services:
-  optional: [bluetooth, hciuart, wpa_supplicant, ModemManager, cups, cups-browsed, triggerhappy, snapd, avahi-daemon, nfs-server, smbd, nmbd, wsdd, docker, slapd, sssd]
+  optional: [bluetooth, hciuart, wpa_supplicant, ModemManager, cups, cups-browsed, triggerhappy, snapd, avahi-daemon, nfs-server, smbd, nmbd, wsdd-server, wsdd, docker, slapd, sssd]
 YAML
   chmod 600 "$CONF"
   info "created $CONF"
@@ -311,7 +352,14 @@ fi
 # ----------------------------------------------------------------- certificates
 step "Creating TLS certificates (CA + server)"
 "$BIN" -config "$CONF" certs >>"$LOG" 2>&1 || die "certificate creation failed (see $LOG)"
+chmod 0644 "$CONF_DIR"/tls/*.crt; chmod 0600 "$CONF_DIR"/tls/*.key
 info "CA: $CONF_DIR/tls/ca.crt"
+if have update-ca-certificates; then
+  install -d /usr/local/share/ca-certificates
+  install -m 0644 "$CONF_DIR/tls/ca.crt" /usr/local/share/ca-certificates/simplenas-ca.crt
+  run update-ca-certificates || true
+  info "CA added to the system trust store"
+fi
 
 # ----------------------------------------------------------------- slapd
 step "Configuring OpenLDAP (slapd)"
@@ -345,7 +393,7 @@ if ! ldapi_search -b cn=schema,cn=config '(cn=*samba*)' dn | grep -q '^dn:'; the
     # minimal images exclude /usr/share/doc; extract the schema from the package itself
     info "samba.ldif not installed; extracting it from the samba package"
     tmpd="$(mktemp -d)"
-    (cd "$tmpd" && apt-get download samba >>"$LOG" 2>&1 && dpkg-deb --fsys-tarfile samba_*.deb | tar -x --wildcards './usr/share/doc/samba/examples/LDAP/samba.ldif*' 2>>"$LOG") || true
+    (cd "$tmpd" && apt_get download samba >>"$LOG" 2>&1 && dpkg-deb --fsys-tarfile samba_*.deb | tar -x --wildcards './usr/share/doc/samba/examples/LDAP/samba.ldif*' 2>>"$LOG") || true
     for cand in "$tmpd"/usr/share/doc/samba/examples/LDAP/samba.ldif "$tmpd"/usr/share/doc/samba/examples/LDAP/samba.ldif.gz; do
       [[ -f "$cand" ]] && SCHEMA="$cand" && break
     done
@@ -417,7 +465,7 @@ info "slapd ready (ldaps://localhost, suffix $BASE_DN)"
 step "Initialising SimpleNAS (directory entries, Samba domain, configs)"
 GEN_PW=0
 if [[ -z "$ADMIN_PASSWORD" ]] && ! grep -qE '^\s*password_hash:\s*"\$2' "$CONF" 2>/dev/null && ! grep -qE "^\s*password_hash:\s*\\\$2" "$CONF"; then
-  ADMIN_PASSWORD="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 14)"
+  ADMIN_PASSWORD="$(rand_alnum 14)"
   GEN_PW=1
 fi
 if [[ -n "$ADMIN_PASSWORD" ]]; then
@@ -435,7 +483,6 @@ cat >/etc/sssd/sssd.conf <<CONF
 # Managed by SimpleNAS
 [sssd]
 config_file_version = 2
-services = nss, pam
 domains = simplenas
 
 [nss]
@@ -471,6 +518,41 @@ done
 pam-auth-update --package --enable mkhomedir --enable sss >>"$LOG" 2>&1 || true
 systemctl enable --now sssd >>"$LOG" 2>&1
 systemctl restart sssd
+# Debian/Ubuntu start the nss/pam responders through socket units.
+for sock in sssd-nss.socket sssd-pam.socket; do
+  unit_exists "$sock" || continue
+  systemctl reset-failed "$sock" >>"$LOG" 2>&1 || true
+  systemctl enable "$sock" >>"$LOG" 2>&1 || true
+  # A socket cannot bind while its responder service still runs: stop the
+  # service first, then (re)start the socket, which starts it on demand.
+  if ! systemctl is-active --quiet "$sock"; then
+    systemctl stop "${sock%.socket}.service" >>"$LOG" 2>&1 || true
+    systemctl start "$sock" >>"$LOG" 2>&1 || warn "$sock could not be started"
+  fi
+done
+sleep 2
+if getent group nas-users >/dev/null 2>&1; then
+  info "sssd resolves LDAP groups"
+else
+  warn "sssd does not resolve LDAP groups yet (journalctl -u sssd)"
+fi
+# Directory users log in with their LDAP password; Ubuntu cloud images switch
+# password authentication off in 50-cloud-init.conf. sshd takes the first value
+# it sees, so a drop-in sorting before it wins.
+install -d -m 0755 /etc/ssh/sshd_config.d
+cat >/etc/ssh/sshd_config.d/10-simplenas.conf <<SSHD
+# Managed by SimpleNAS: LDAP users authenticate through PAM/SSSD.
+PasswordAuthentication yes
+KbdInteractiveAuthentication yes
+UsePAM yes
+SSHD
+if sshd -t >>"$LOG" 2>&1; then
+  systemctl reload ssh >>"$LOG" 2>&1 || systemctl reload sshd >>"$LOG" 2>&1 || true
+  info "sshd accepts password logins for directory users"
+else
+  rm -f /etc/ssh/sshd_config.d/10-simplenas.conf
+  warn "sshd configuration test failed; password login for LDAP users not enabled"
+fi
 cat >/etc/sudoers.d/simplenas <<SUDO
 # Managed by SimpleNAS: members of the LDAP group nas-sudo may use sudo
 %nas-sudo ALL=(ALL:ALL) ALL
@@ -482,11 +564,14 @@ info "sssd running; group nas-sudo may use sudo"
 step "Enabling Samba, NFS and mDNS"
 systemctl enable --now smbd nmbd >>"$LOG" 2>&1
 systemctl restart smbd nmbd
-unit_exists wsdd.service && systemctl enable --now wsdd >>"$LOG" 2>&1 || true
+# WS-Discovery: the unit is wsdd-server.service (newer) or wsdd.service (older).
+WSDD_UNIT=""
+for u in wsdd-server.service wsdd.service; do unit_exists "$u" && { WSDD_UNIT="$u"; break; }; done
+[[ -n "$WSDD_UNIT" ]] && { systemctl enable --now "$WSDD_UNIT" >>"$LOG" 2>&1 || warn "$WSDD_UNIT could not be started"; }
 unit_exists nfs-server.service && systemctl enable --now nfs-server >>"$LOG" 2>&1 || true
 systemctl enable --now avahi-daemon >>"$LOG" 2>&1 || true
 "$BIN" -config "$CONF" render >>"$LOG" 2>&1 || true
-info "smbd/nmbd$(unit_exists wsdd.service && echo '/wsdd'), nfs-server, avahi active"
+info "smbd/nmbd${WSDD_UNIT:+/${WSDD_UNIT%.service}}, nfs-server, avahi active"
 
 # ----------------------------------------------------------------- docker
 if [[ $NO_DOCKER -eq 0 ]]; then
@@ -516,9 +601,21 @@ JSON
 After=slapd.service sssd.service
 Wants=slapd.service sssd.service
 CONF
+  # docker.io uses systemd socket activation; the socket unit's group wins
+  # over "group" in daemon.json, so override it as well.
+  if unit_exists docker.socket; then
+    install -d /etc/systemd/system/docker.socket.d
+    cat >/etc/systemd/system/docker.socket.d/simplenas.conf <<CONF
+# Managed by SimpleNAS: members of the LDAP group nas-docker may use Docker.
+[Socket]
+SocketGroup=nas-docker
+CONF
+  fi
   systemctl daemon-reload
   systemctl enable docker >>"$LOG" 2>&1
-  systemctl restart docker || warn "docker failed to start (see journalctl -u docker)"
+  systemctl stop docker.service docker.socket >>"$LOG" 2>&1 || true
+  if unit_exists docker.socket; then systemctl start docker.socket >>"$LOG" 2>&1 || true; fi
+  systemctl start docker || warn "docker failed to start (see journalctl -u docker)"
   info "docker: $(docker --version 2>/dev/null || echo installed)"
 fi
 
@@ -557,7 +654,7 @@ if [[ $DISABLE_SERVICES -eq 1 ]]; then
   done
   if [[ $OS == ubuntu ]] && pkg_installed snapd; then
     systemctl disable --now snapd.service snapd.socket snapd.seeded.service >>"$LOG" 2>&1 || true
-    run apt-get purge -y snapd || true
+    apt_wait; run apt_get purge -y snapd || true
     info "removed snapd"
   fi
   if [[ -d /etc/cloud ]] && [[ ! -f /etc/cloud/cloud-init.disabled ]]; then

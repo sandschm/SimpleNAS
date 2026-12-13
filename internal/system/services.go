@@ -59,6 +59,11 @@ func ListServices(ctx context.Context, names []string) []Service {
 			}
 		}
 		if !s.Exists {
+			// Optional units that this distribution does not ship (for
+			// example wsdd vs. wsdd-server) are noise in the list.
+			if !s.Core && n != "simplenas" {
+				continue
+			}
 			s.Active = "not-found"
 			s.Enabled = ""
 		}

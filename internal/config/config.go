@@ -170,7 +170,7 @@ func Default() *Config {
 		Services: ServicesConfig{Optional: []string{
 			"bluetooth", "hciuart", "wpa_supplicant", "ModemManager",
 			"cups", "cups-browsed", "triggerhappy", "snapd", "avahi-daemon",
-			"nfs-server", "smbd", "nmbd", "wsdd", "docker", "slapd", "sssd",
+			"nfs-server", "smbd", "nmbd", "wsdd-server", "wsdd", "docker", "slapd", "sssd",
 		}},
 	}
 }

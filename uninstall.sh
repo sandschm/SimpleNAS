@@ -49,7 +49,16 @@ fi
 step "Removing generated service configuration"
 rm -f /etc/exports.d/simplenas.exports && (command -v exportfs >/dev/null && exportfs -ra 2>/dev/null || true)
 rm -f /etc/sudoers.d/simplenas
-rm -f /etc/systemd/system/docker.service.d/simplenas.conf
+rm -f /etc/systemd/system/docker.service.d/simplenas.conf /etc/systemd/system/docker.socket.d/simplenas.conf
+if [[ -f /etc/ssh/sshd_config.d/10-simplenas.conf ]]; then
+  rm -f /etc/ssh/sshd_config.d/10-simplenas.conf
+  systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+fi
+rmdir /etc/systemd/system/docker.socket.d 2>/dev/null || true
+if [[ -f /usr/local/share/ca-certificates/simplenas-ca.crt ]]; then
+  rm -f /usr/local/share/ca-certificates/simplenas-ca.crt
+  update-ca-certificates >/dev/null 2>&1 || true
+fi
 getent group nas-docker >/dev/null 2>&1 && [[ "$(getent group nas-docker | cut -d: -f3)" == "10003" ]] && groupdel nas-docker 2>/dev/null || true
 if [[ -f /etc/docker/daemon.json ]]; then
   if [[ -f /etc/docker/daemon.json.simplenas-orig ]]; then restore /etc/docker/daemon.json
@@ -91,7 +100,7 @@ if [[ $PURGE -eq 1 ]]; then
   step "Purging LDAP directory, configuration and state"
   systemctl disable --now slapd 2>/dev/null || true
   export DEBIAN_FRONTEND=noninteractive
-  apt-get purge -y slapd >/dev/null 2>&1 || true
+  apt-get -o DPkg::Lock::Timeout=600 purge -y slapd >/dev/null 2>&1 || true
   rm -rf /var/lib/ldap /etc/ldap/slapd.d /etc/ldap/ssl
   rm -rf "$CONF_DIR" "$STATE_DIR"
   echo "    removed $CONF_DIR, $STATE_DIR and the LDAP database"
@@ -99,8 +108,8 @@ fi
 if [[ $REMOVE_PKGS -eq 1 ]]; then
   step "Removing packages"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get purge -y sssd sssd-ldap libnss-sss libpam-sss samba samba-common-bin smbclient nfs-kernel-server cifs-utils docker.io docker-compose-v2 docker-compose wsdd 2>/dev/null || true
-  apt-get autoremove -y >/dev/null 2>&1 || true
+  apt-get -o DPkg::Lock::Timeout=600 purge -y sssd sssd-ldap libnss-sss libpam-sss samba samba-common-bin smbclient nfs-kernel-server cifs-utils docker.io docker-compose-v2 docker-compose wsdd-server wsdd 2>/dev/null || true
+  apt-get -o DPkg::Lock::Timeout=600 autoremove -y >/dev/null 2>&1 || true
   sed -i -E 's/\s+sss\b//g' /etc/nsswitch.conf
 fi
 echo

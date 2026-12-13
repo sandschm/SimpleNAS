@@ -78,7 +78,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	out["samba"] = samba.GetStatus(ctx)
 	out["nfs"] = nfs.Status(ctx)
 	svc := map[string]string{}
-	for _, u := range []string{"slapd", "sssd", "smbd", "nmbd", "nfs-server", "docker", "avahi-daemon", "wsdd"} {
+	for _, u := range []string{"slapd", "sssd", "smbd", "nmbd", "nfs-server", "docker", "avahi-daemon", "wsdd-server", "wsdd"} {
 		a, _ := sysutil.UnitState(ctx, u)
 		svc[u] = a
 	}

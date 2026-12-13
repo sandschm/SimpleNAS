@@ -52,10 +52,14 @@ func (s *Service) EnsureHome(u *ldap.User) error {
 		return err
 	}
 	if skel := s.cfg.LDAP.SkelDir; skel != "" && sysutil.FileExists(skel) {
+		// cp -a skel/. also copies the mode and timestamps of /etc/skel onto
+		// the home directory itself, so the mode is fixed again below.
 		_, _ = sysutil.Run(context.Background(), "cp", "-a", skel+"/.", u.Home+"/")
 	}
-	_, err := sysutil.Run(context.Background(), "chown", "-R", fmt.Sprintf("%d:%d", u.UID, u.GID), u.Home)
-	return err
+	if _, err := sysutil.Run(context.Background(), "chown", "-R", fmt.Sprintf("%d:%d", u.UID, u.GID), u.Home); err != nil {
+		return err
+	}
+	return os.Chmod(u.Home, 0o700)
 }
 
 // Create adds the user and creates the home directory.
