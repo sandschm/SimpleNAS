@@ -85,7 +85,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	// WS-Discovery: the unit is wsdd-server on newer distributions, wsdd on
 	// older ones; report whichever exists under the stable key "wsdd".
 	svc["wsdd"] = "not-found"
-	for _, u := range []string{"wsdd-server", "wsdd"} {
+	for _, u := range []string{"wsdd-server.service", "wsdd.service"} {
 		if sysutil.UnitExists(ctx, u) {
 			svc["wsdd"], _ = sysutil.UnitState(ctx, u)
 			break
