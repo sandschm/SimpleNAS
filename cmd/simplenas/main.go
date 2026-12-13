@@ -87,6 +87,7 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 		logger.Info("SimpleNAS starting", "version", Version, "config", cfg.Path())
+		srv.Startup(ctx)
 		if err := srv.Run(ctx); err != nil {
 			fatal(err)
 		}

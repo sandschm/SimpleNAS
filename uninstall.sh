@@ -2,7 +2,8 @@
 # SimpleNAS uninstaller.
 #   sudo ./uninstall.sh                 remove the service, binary and generated configs; keep LDAP data and packages
 #   sudo ./uninstall.sh --purge         additionally remove the LDAP directory, SimpleNAS config and state
-#   sudo ./uninstall.sh --purge --remove-packages   also apt-purge slapd, sssd, samba, nfs, docker, ...
+#   sudo ./uninstall.sh --purge --remove-packages   also remove the packages install.sh added (slapd, sssd, samba,
+#                                       nfs, avahi, docker, ...); Docker is removed, not purged, so /var/lib/docker stays
 #   --restore-services                  re-enable the system services install.sh disabled
 #   --delete-homes                      with --purge: also delete the home directories of directory users
 # Files on data disks are never deleted; home directories only with --delete-homes.
@@ -25,10 +26,29 @@ CONF_DIR=/etc/simplenas; STATE_DIR=/var/lib/simplenas; BIN=/usr/local/bin/simple
 CONF="$CONF_DIR/config.yaml"
 step() { echo; echo "==> $*"; }
 unit_exists() { systemctl list-unit-files --no-legend "$1" 2>/dev/null | grep -q .; }
-restore() { [[ -f "$1.simplenas-orig" ]] && mv -f "$1.simplenas-orig" "$1" && echo "    restored $1" || true; }
+# restore FILE [MARKER]: put back the pre-SimpleNAS version if one was kept.
+# A kept copy that is itself SimpleNAS output (older installers saved one) is
+# dropped instead, so uninstalling never re-installs our own configuration.
+restore() {
+  local f="$1" marker="${2:-Managed by SimpleNAS}" orig="$1.simplenas-orig"
+  [[ -f "$orig" ]] || return 1
+  if grep -q "$marker" "$orig"; then rm -f "$orig"; return 1; fi
+  mv -f "$orig" "$f" && echo "    restored $f"
+}
 conf_value() { grep -m1 -E "^\s*$1:" "$CONF" 2>/dev/null | sed -E "s/^\s*$1:\s*//; s/\s+\$//; s/\"//g" || true; }
 BASE_DN="$(conf_value base_dn)"
 HOME_BASE="$(conf_value home_base)"; [[ -n "$HOME_BASE" ]] || HOME_BASE=/srv/homes
+
+# Packages --remove-packages takes: those install.sh recorded as new on this
+# host, minus generic tools; without a record, the services SimpleNAS is built on.
+KEEP_PKGS=" ca-certificates curl openssl jq rsync util-linux e2fsprogs parted gdisk acl attr libpam-modules mdadm "
+PKG_LIST=()
+if [[ -f "$CONF_DIR/installed-packages" ]]; then
+  while read -r p; do [[ -n "$p" && "$KEEP_PKGS" != *" $p "* ]] && PKG_LIST+=("$p") || true; done <"$CONF_DIR/installed-packages"
+else
+  PKG_LIST=(slapd ldap-utils sssd sssd-ldap sssd-tools libnss-sss libpam-sss samba samba-common-bin samba-vfs-modules smbclient
+    nfs-kernel-server cifs-utils avahi-daemon avahi-utils docker.io docker-compose-v2 docker-compose wsdd-server wsdd)
+fi
 
 # Home directories of directory users, read while the directory still exists.
 LDAP_HOMES=""
@@ -57,6 +77,12 @@ for unit in /etc/systemd/system/*.automount /etc/systemd/system/*.mount; do
   rm -f "$unit"
   echo "    removed $name"
 done
+# Per-device drop-ins that shorten the boot wait for absent USB disks.
+for f in /etc/systemd/system/*.device.d/simplenas.conf; do
+  [[ -f "$f" ]] && grep -q "Managed by SimpleNAS" "$f" || continue
+  rm -f "$f"; rmdir "$(dirname "$f")" 2>/dev/null || true
+  echo "    removed $(basename "$(dirname "$f")")/simplenas.conf"
+done
 systemctl daemon-reload
 if [[ -d /media/simplenas ]]; then
   for d in /media/simplenas/*/; do [[ -d "$d" ]] && rmdir "$d" 2>/dev/null || true; done
@@ -64,7 +90,12 @@ if [[ -d /media/simplenas ]]; then
 fi
 
 step "Removing generated service configuration"
-rm -f /etc/exports.d/simplenas.exports && (command -v exportfs >/dev/null && exportfs -ra 2>/dev/null || true)
+rm -f /etc/exports.d/simplenas.exports
+if command -v exportfs >/dev/null; then
+  exportfs -ra 2>/dev/null || true
+  # Nothing left to export: the NFS server was only running for SimpleNAS.
+  [[ -z "$(exportfs 2>/dev/null)" ]] && systemctl disable --now nfs-server 2>/dev/null && echo "    nfs-server stopped (no exports left)" || true
+fi
 rm -f /etc/sudoers.d/simplenas
 rm -f /etc/systemd/system/docker.service.d/simplenas.conf /etc/systemd/system/docker.socket.d/simplenas.conf
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
@@ -79,32 +110,38 @@ if [[ -f /etc/ssh/sshd_config.d/10-simplenas.conf ]]; then
   systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
 fi
 rmdir /etc/systemd/system/docker.socket.d 2>/dev/null || true
-if [[ -f /usr/local/share/ca-certificates/simplenas-ca.crt ]]; then
-  rm -f /usr/local/share/ca-certificates/simplenas-ca.crt
-  update-ca-certificates >/dev/null 2>&1 || true
-fi
+rm -f /usr/local/share/ca-certificates/simplenas-ca.crt /etc/ssl/certs/simplenas-ca.pem
+# --fresh also drops the hash links the trust store keeps for a removed CA.
+command -v update-ca-certificates >/dev/null && update-ca-certificates --fresh >/dev/null 2>&1 || true
 getent group nas-docker >/dev/null 2>&1 && [[ "$(getent group nas-docker | cut -d: -f3)" == "10003" ]] && groupdel nas-docker 2>/dev/null || true
 if [[ -f /etc/docker/daemon.json ]]; then
-  if [[ -f /etc/docker/daemon.json.simplenas-orig ]]; then restore /etc/docker/daemon.json
-  elif grep -q '"group": "nas-docker"' /etc/docker/daemon.json; then rm -f /etc/docker/daemon.json; fi
+  if ! restore /etc/docker/daemon.json '"group": *"nas-docker"'; then
+    grep -q '"group": *"nas-docker"' /etc/docker/daemon.json && rm -f /etc/docker/daemon.json || true
+  fi
   systemctl daemon-reload
   # docker.socket keeps the old SocketGroup until it is restarted.
   systemctl try-restart docker.socket docker.service 2>/dev/null || true
 fi
-if [[ -f /etc/samba/smb.conf ]] && grep -q 'Managed by SimpleNAS' /etc/samba/smb.conf; then
-  if [[ -f /etc/samba/smb.conf.simplenas-orig ]]; then restore /etc/samba/smb.conf
+if [[ -f /etc/samba/smb.conf ]] && grep -q 'SimpleNAS' /etc/samba/smb.conf; then
+  if restore /etc/samba/smb.conf SimpleNAS; then
+    systemctl try-restart smbd nmbd 2>/dev/null || true
   else
+    # Samba was set up by SimpleNAS only: leave a harmless config and stop sharing.
     cat >/etc/samba/smb.conf <<'SMB'
+# Written by the SimpleNAS uninstaller: Samba had been set up by SimpleNAS only.
 [global]
    workgroup = WORKGROUP
    server role = standalone server
    map to guest = Bad User
 SMB
+    systemctl disable --now smbd nmbd wsdd-server wsdd 2>/dev/null || true
+    echo "    smbd/nmbd and WS-Discovery stopped"
   fi
-  systemctl try-restart smbd nmbd 2>/dev/null || true
 fi
 if [[ -f /etc/sssd/sssd.conf ]] && grep -q 'Managed by SimpleNAS' /etc/sssd/sssd.conf; then
-  if [[ -f /etc/sssd/sssd.conf.simplenas-orig ]]; then restore /etc/sssd/sssd.conf; systemctl try-restart sssd 2>/dev/null || true
+  if restore /etc/sssd/sssd.conf; then
+    rm -f /var/lib/sss/db/cache_simplenas.ldb /var/lib/sss/db/timestamps_simplenas.ldb
+    systemctl try-restart sssd 2>/dev/null || true
   else
     systemctl disable --now sssd sssd-nss.socket sssd-pam.socket 2>/dev/null || true
     rm -f /etc/sssd/sssd.conf
@@ -115,7 +152,12 @@ if [[ -f /etc/sssd/sssd.conf ]] && grep -q 'Managed by SimpleNAS' /etc/sssd/sssd
     echo "    directory logins disabled (sssd, nsswitch, PAM)"
   fi
 fi
-restore /etc/ldap/ldap.conf
+systemctl reset-failed sssd-nss.socket sssd-pam.socket sssd-nss.service sssd-pam.service 2>/dev/null || true
+if [[ $PURGE -ne 1 ]] && systemctl is-enabled slapd >/dev/null 2>&1; then
+  # Nobody should keep authenticating against the NAS directory while SimpleNAS is gone.
+  systemctl disable --now slapd 2>/dev/null && echo "    slapd stopped (directory data kept for a reinstall)" || true
+fi
+restore /etc/ldap/ldap.conf || true
 if [[ -f /etc/mdadm/mdadm.conf ]]; then
   sed -i '/^# BEGIN SimpleNAS managed arrays/,/^# END SimpleNAS managed arrays/d' /etc/mdadm/mdadm.conf
 fi
@@ -152,14 +194,28 @@ fi
 if [[ $REMOVE_PKGS -eq 1 ]]; then
   step "Removing packages"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get -o DPkg::Lock::Timeout=600 purge -y sssd sssd-ldap sssd-tools libnss-sss libpam-sss samba samba-common-bin smbclient nfs-kernel-server cifs-utils docker.io docker-compose-v2 docker-compose wsdd-server wsdd 2>/dev/null || true
-  apt-get -o DPkg::Lock::Timeout=600 autoremove -y >/dev/null 2>&1 || true
+  purge=(); keep_data=()
+  for p in "${PKG_LIST[@]}"; do
+    [[ "$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null)" == installed ]] || continue
+    # Purging docker.io wipes /var/lib/docker (images, volumes): remove it only.
+    case "$p" in docker.io|docker-ce|docker-compose*) keep_data+=("$p");; *) purge+=("$p");; esac
+  done
+  if ((${#keep_data[@]})); then
+    apt-get -q -o DPkg::Lock::Timeout=600 remove -y "${keep_data[@]}" >/dev/null || true
+    echo "    removed ${keep_data[*]} (images and volumes in /var/lib/docker kept)"
+  fi
+  if ((${#purge[@]})); then
+    apt-get -q -o DPkg::Lock::Timeout=600 purge -y "${purge[@]}" >/dev/null || true
+    echo "    purged ${purge[*]}"
+  fi
+  apt-get -q -o DPkg::Lock::Timeout=600 autoremove -y >/dev/null 2>&1 || true
   sed -i -E 's/\s+sss\b//g' /etc/nsswitch.conf
 fi
 echo
 if [[ $PURGE -eq 1 ]]; then
   echo "SimpleNAS removed including the directory. Shares on data disks were left untouched$([[ $DELETE_HOMES -eq 1 ]] || echo "; home directories under $HOME_BASE remain")."
 else
-  echo "SimpleNAS removed; shares, mounts and directory logins are off. Kept for a reinstall: $CONF_DIR, $STATE_DIR and the LDAP directory (remove with --purge)."
+  echo "SimpleNAS removed; shares, mounts, the LDAP server and directory logins are off."
+  echo "Kept for a reinstall: $CONF_DIR, $STATE_DIR and the LDAP database (remove with --purge)."
   echo "Home directories under $HOME_BASE and data disks were left untouched."
 fi

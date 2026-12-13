@@ -519,6 +519,37 @@ func (m *Manager) writeUnits(mt *Mount, unitType string, _ any) error {
 	return sysutil.SystemctlDaemonReload(context.Background())
 }
 
+// Reconcile re-creates the systemd units of persisted mounts whose unit files
+// are missing (after an uninstall/reinstall cycle, for example) and starts
+// them, so the saved configuration stays the source of truth.
+func (m *Manager) Reconcile(ctx context.Context) error {
+	list, err := m.load()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, mt := range list {
+		if mt.Kind == KindZFS {
+			continue
+		}
+		if _, err := os.Stat(m.unitPath(mt, ".mount")); err == nil {
+			continue
+		}
+		unitType := mt.FSType
+		if mt.Kind == KindDisk {
+			unitType, _ = m.defaultOptions(mt.FSType, false)
+		}
+		if err := m.writeUnits(mt, unitType, nil); err != nil {
+			errs = append(errs, fmt.Errorf("%s: write units: %w", mt.Name, err))
+			continue
+		}
+		if err := m.activate(ctx, mt); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", mt.Name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // deviceDropInText shortens the wait for a disk that is not plugged in at
 // boot: systemd would otherwise hold the boot for DefaultDeviceTimeoutSec
 // (90 s) before giving up on the mount.

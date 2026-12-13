@@ -98,7 +98,16 @@ apt_get() { apt-get -o DPkg::Lock::Timeout=900 "$@"; }
 unit_exists() { systemctl list-unit-files --no-legend "$1" 2>/dev/null | grep -q .; }
 pkg_available() { apt-cache show "$1" >/dev/null 2>&1; }
 pkg_installed() { dpkg -s "$1" >/dev/null 2>&1; }
-backup_once() { [[ -f "$1" && ! -f "$1.simplenas-orig" ]] && cp -a "$1" "$1.simplenas-orig" || true; }
+# backup_once FILE [MARKER]: keep the pre-SimpleNAS version of a config file
+# once, so uninstall.sh can put it back. Our own output is never a backup; a
+# kept copy that turns out to be ours (older installers saved one) is dropped.
+backup_once() {
+  local f="$1" marker="${2:-Managed by SimpleNAS}" orig="$1.simplenas-orig"
+  if [[ -f "$orig" ]] && grep -q "$marker" "$orig"; then rm -f "$orig"; fi
+  [[ -f "$f" && ! -f "$orig" ]] || return 0
+  grep -q "$marker" "$f" && return 0
+  cp -a "$f" "$orig"
+}
 ldapi() { ldapmodify -Q -Y EXTERNAL -H ldapi:/// >>"$LOG" 2>&1; }
 ldapi_add() { ldapadd -Q -Y EXTERNAL -H ldapi:/// >>"$LOG" 2>&1; }
 ldapi_search() { ldapsearch -Q -LLL -Y EXTERNAL -H ldapi:/// "$@" 2>/dev/null; }
@@ -215,30 +224,45 @@ PKGS=(slapd ldap-utils sssd sssd-ldap sssd-tools libnss-sss libpam-sss libpam-mo
   mdadm parted gdisk util-linux e2fsprogs xfsprogs btrfs-progs dosfstools exfatprogs ntfs-3g
   avahi-daemon avahi-utils ca-certificates curl openssl jq rsync)
 [[ $NO_DOCKER -eq 1 ]] || PKGS+=(docker.io)
+# Remember which packages this host did not have before SimpleNAS, so that
+# uninstall.sh --remove-packages takes exactly those and nothing the user
+# installed themselves. Recorded once, kept across re-runs.
+PKG_RECORD="$CONF_DIR/installed-packages"
+NEW_PKGS=()
+# A package that was removed but not purged still answers to dpkg -s, so ask for the real status.
+pkg_installed() { [[ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" == installed ]]; }
+note_new() { local p; for p in "$@"; do pkg_installed "$p" || NEW_PKGS+=("$p"); done; }
+note_new "${PKGS[@]}"
 run apt_get install -y --no-install-recommends "${PKGS[@]}"
-pkg_available samba-vfs-modules && { run apt_get install -y --no-install-recommends samba-vfs-modules || true; }
+pkg_available samba-vfs-modules && { note_new samba-vfs-modules; run apt_get install -y --no-install-recommends samba-vfs-modules || true; }
 # WS-Discovery for Windows network browsing: newer distributions ship the
 # systemd unit in wsdd-server, older ones in wsdd itself.
-if pkg_available wsdd-server; then run apt_get install -y --no-install-recommends wsdd-server || true
-elif pkg_available wsdd; then run apt_get install -y --no-install-recommends wsdd || true; fi
+if pkg_available wsdd-server; then note_new wsdd-server; run apt_get install -y --no-install-recommends wsdd-server || true
+elif pkg_available wsdd; then note_new wsdd; run apt_get install -y --no-install-recommends wsdd || true; fi
 if [[ $NO_DOCKER -eq 0 ]]; then
-  if pkg_available docker-compose-v2; then run apt_get install -y --no-install-recommends docker-compose-v2
-  elif pkg_available docker-compose; then run apt_get install -y --no-install-recommends docker-compose; warn "docker-compose-v2 not available; installed legacy docker-compose (v1)"
+  if pkg_available docker-compose-v2; then note_new docker-compose-v2; run apt_get install -y --no-install-recommends docker-compose-v2
+  elif pkg_available docker-compose; then note_new docker-compose; run apt_get install -y --no-install-recommends docker-compose; warn "docker-compose-v2 not available; installed legacy docker-compose (v1)"
   fi
 fi
 if [[ $WITH_ZFS -eq 1 ]]; then
   if [[ $OS == ubuntu ]]; then
+    note_new zfsutils-linux
     run apt_get install -y --no-install-recommends zfsutils-linux || warn "zfsutils-linux could not be installed"
   else
     if pkg_available zfs-dkms; then
       warn "building ZFS via DKMS on Raspberry Pi OS (this takes a long time and needs kernel headers)"
+      note_new raspberrypi-kernel-headers zfs-dkms zfsutils-linux
       run apt_get install -y raspberrypi-kernel-headers zfs-dkms zfsutils-linux || warn "ZFS build failed; continuing without ZFS"
     else
       warn "zfs-dkms not available (enable the 'contrib' component); continuing without ZFS"
     fi
   fi
 fi
-info "packages installed"
+if ((${#NEW_PKGS[@]})); then
+  { [[ -f "$PKG_RECORD" ]] && cat "$PKG_RECORD"; printf '%s\n' "${NEW_PKGS[@]}"; } | grep -v '^$' | sort -u >"$PKG_RECORD.tmp"
+  mv "$PKG_RECORD.tmp" "$PKG_RECORD"
+fi
+info "packages installed$([[ ${#NEW_PKGS[@]} -gt 0 ]] && echo " (${#NEW_PKGS[@]} new, recorded in $PKG_RECORD)")"
 
 # ----------------------------------------------------------------- binary
 step "Installing the SimpleNAS binary"
@@ -464,7 +488,7 @@ info "slapd ready (ldaps://localhost, suffix $BASE_DN)"
 # ----------------------------------------------------------------- simplenas init
 step "Initialising SimpleNAS (directory entries, Samba domain, configs)"
 # init overwrites smb.conf; keep the distribution's file for uninstall.sh.
-grep -q 'Managed by SimpleNAS' /etc/samba/smb.conf 2>/dev/null || backup_once /etc/samba/smb.conf
+backup_once /etc/samba/smb.conf SimpleNAS
 GEN_PW=0
 if [[ -z "$ADMIN_PASSWORD" ]] && ! grep -qE '^\s*password_hash:\s*"\$2' "$CONF" 2>/dev/null && ! grep -qE "^\s*password_hash:\s*\\\$2" "$CONF"; then
   ADMIN_PASSWORD="$(rand_alnum 14)"
@@ -580,7 +604,7 @@ if [[ $NO_DOCKER -eq 0 ]]; then
   step "Configuring Docker (socket group nas-docker)"
   install -d /etc/docker /etc/systemd/system/docker.service.d
   if [[ -f /etc/docker/daemon.json ]] && have jq; then
-    backup_once /etc/docker/daemon.json
+    backup_once /etc/docker/daemon.json '"group": *"nas-docker"'
     jq '. + {"group":"nas-docker","log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"}}' /etc/docker/daemon.json >/etc/docker/daemon.json.tmp && mv /etc/docker/daemon.json.tmp /etc/docker/daemon.json
   else
     cat >/etc/docker/daemon.json <<JSON

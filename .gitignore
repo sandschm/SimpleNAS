@@ -8,3 +8,4 @@
 /dev/
 .DS_Store
 !/web/dist/.gitkeep
+/.claude/launch.json

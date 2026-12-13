@@ -94,6 +94,18 @@ func (s *Server) usersGID() int {
 	return 10000
 }
 
+// Startup brings the host in line with the persisted configuration before
+// serving: mount units that went missing (after a reinstall) are re-created
+// and the Samba/NFS configuration is re-rendered.
+func (s *Server) Startup(ctx context.Context) {
+	if err := s.mounts.Reconcile(ctx); err != nil {
+		s.log.Warn("reconcile mounts", "err", err)
+	}
+	if err := s.shares.Apply(ctx); err != nil {
+		s.log.Warn("apply shares", "err", err)
+	}
+}
+
 // ReloadCert (re)loads the TLS certificate from disk.
 func (s *Server) ReloadCert() error {
 	c, err := stdtls.LoadX509KeyPair(s.cfg.HTTPS.CertFile, s.cfg.HTTPS.KeyFile)

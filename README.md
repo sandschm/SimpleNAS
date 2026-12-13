@@ -71,12 +71,15 @@ Am Ende zeigt das Skript URL, Notfall-Admin-Passwort, LDAP-Basis und CA-Pfad. Da
 ### Deinstallation
 
 ```bash
-sudo ./uninstall.sh                         # Dienst, Binary, erzeugte Konfiguration; LDAP-Daten bleiben
-sudo ./uninstall.sh --purge                 # zusätzlich LDAP-Verzeichnis, /etc/simplenas, /var/lib/simplenas
+sudo ./uninstall.sh                         # Dienst, Binary, Mounts, Freigaben, Anmeldedienst aus; LDAP-Daten und Konfiguration bleiben
+sudo ./uninstall.sh --purge                 # zusätzlich LDAP-Verzeichnis, Samba-Secrets, /etc/simplenas, /var/lib/simplenas
 sudo ./uninstall.sh --purge --remove-packages --restore-services
+sudo ./uninstall.sh --purge --delete-homes  # zusätzlich die Home-Verzeichnisse der NAS-Benutzer
 ```
 
-Home-Verzeichnisse und Daten auf Laufwerken werden nie gelöscht.
+Ohne Optionen beendet das Skript alle Freigaben und eingehängten Laufwerke, stoppt Samba, NFS, WS-Discovery und den LDAP-Server und nimmt die Verzeichnisanmeldung vom System (SSSD samt Passwort-Cache, `nsswitch.conf`, PAM, sudoers, SSH- und Docker-Drop-ins, CA im Trust-Store). Die NAS-Benutzer sind danach auf dem Pi nicht mehr bekannt; `install.sh` stellt sie aus dem erhaltenen Verzeichnis wieder her, ebenso Freigaben und Mounts aus `/var/lib/simplenas`.
+
+`--remove-packages` entfernt genau die Pakete, die `install.sh` auf diesem System neu installiert hat (Liste in `/etc/simplenas/installed-packages`); Docker wird dabei nur entfernt, nicht gepurgt, weil Ubuntus `docker.io`-Purge `/var/lib/docker` mit allen Images und Volumes löscht. Vorgefundene Konfigurationsdateien (`smb.conf`, `ldap.conf`, `daemon.json`) kommen aus der Sicherung `*.simplenas-orig` zurück. Home-Verzeichnisse werden nur mit `--delete-homes` gelöscht, Daten auf Laufwerken nie.
 
 ## Clients anbinden
 
