@@ -171,6 +171,7 @@ export default {
     localAdminHint: 'The emergency administrator password is changed under Settings → System.', memberOf: 'Member of',
   },
   errors: {
+    local_account: 'This name belongs to a local system account on the NAS, please choose another one', 
     not_found: 'Not found', exists: 'Already exists', invalid_name: 'Invalid name', password_too_short: 'Password too short (min. 8 characters)',
     bad_path: 'Path not allowed', bad_subject: 'Unknown user or group', protected: 'This object is protected', forbidden: 'Access denied',
     invalid_credentials: 'Invalid username or password', disabled: 'Account disabled', too_many_attempts: 'Too many attempts, try again later',

@@ -167,6 +167,7 @@ export default {
     localAdminHint: 'Das Passwort des Notfall-Administrators wird unter Einstellungen → System geändert.', memberOf: 'Mitglied in',
   },
   errors: {
+    local_account: 'Name ist auf dem NAS schon als lokales Systemkonto vergeben, bitte einen anderen Namen wählen', 
     not_found: 'Nicht gefunden', exists: 'Existiert bereits', invalid_name: 'Ungültiger Name', password_too_short: 'Passwort zu kurz (mind. 8 Zeichen)',
     bad_path: 'Pfad nicht erlaubt', bad_subject: 'Unbekannter Benutzer oder Gruppe', protected: 'Dieses Objekt ist geschützt', forbidden: 'Zugriff verweigert',
     invalid_credentials: 'Benutzername oder Passwort falsch', disabled: 'Konto deaktiviert', too_many_attempts: 'Zu viele Versuche, bitte später erneut',

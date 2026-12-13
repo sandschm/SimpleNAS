@@ -15,6 +15,7 @@ import (
 	"simplenas/internal/shares"
 	"simplenas/internal/storage"
 	"simplenas/internal/sysutil"
+	"simplenas/internal/users"
 )
 
 const (
@@ -51,6 +52,8 @@ func fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ldap.ErrNotFound), errors.Is(err, shares.ErrNotFound), errors.Is(err, storage.ErrNotFound), errors.Is(err, files.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, users.ErrLocalAccount):
+		writeError(w, http.StatusConflict, "local_account", err.Error())
 	case errors.Is(err, ldap.ErrExists), errors.Is(err, shares.ErrNameTaken):
 		writeError(w, http.StatusConflict, "exists", err.Error())
 	case errors.Is(err, ldap.ErrInvalidName), errors.Is(err, shares.ErrInvalidName):

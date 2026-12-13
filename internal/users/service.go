@@ -63,6 +63,11 @@ func (s *Service) EnsureHome(u *ldap.User) error {
 	return os.Chmod(u.Home, 0o700)
 }
 
+// ErrLocalAccount is returned when a user or group name is already taken by a
+// local account of the NAS itself (/etc/passwd, /etc/group). Such a directory
+// entry would be shadowed by the local one and leak its groups into it.
+var ErrLocalAccount = errors.New("name is taken by a local system account on this NAS; choose another name")
+
 // localAccount reports whether name is defined in a local NSS file such as
 // /etc/passwd or /etc/group. A directory account with the same name would be
 // shadowed by the local one on the NAS itself while still merging its group
@@ -85,7 +90,7 @@ func localAccount(file, name string) bool {
 // Create adds the user and creates the home directory.
 func (s *Service) Create(spec ldap.UserSpec) (*ldap.User, error) {
 	if name := strings.ToLower(strings.TrimSpace(spec.Username)); localAccount("/etc/passwd", name) {
-		return nil, fmt.Errorf("%w: %q is a local system account on this NAS; choose another user name", ldap.ErrExists, name)
+		return nil, fmt.Errorf("%w: user %q", ErrLocalAccount, name)
 	}
 	u, err := s.LDAP.CreateUser(spec)
 	if err != nil {
@@ -186,7 +191,7 @@ func (s *Service) MigrateHomes(newBase string, move bool) error {
 
 func (s *Service) CreateGroup(spec ldap.GroupSpec) (*ldap.Group, error) {
 	if name := strings.ToLower(strings.TrimSpace(spec.Name)); localAccount("/etc/group", name) && name != s.cfg.LDAP.DockerGroup {
-		return nil, fmt.Errorf("%w: %q is a local system group on this NAS; choose another group name", ldap.ErrExists, name)
+		return nil, fmt.Errorf("%w: group %q", ErrLocalAccount, name)
 	}
 	g, err := s.LDAP.CreateGroup(spec)
 	flushCache()
