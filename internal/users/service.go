@@ -2,6 +2,7 @@
 package users
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -62,8 +63,30 @@ func (s *Service) EnsureHome(u *ldap.User) error {
 	return os.Chmod(u.Home, 0o700)
 }
 
+// localAccount reports whether name is defined in a local NSS file such as
+// /etc/passwd or /etc/group. A directory account with the same name would be
+// shadowed by the local one on the NAS itself while still merging its group
+// memberships into every login of the local user.
+func localAccount(file, name string) bool {
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if n, _, ok := strings.Cut(sc.Text(), ":"); ok && n == name {
+			return true
+		}
+	}
+	return false
+}
+
 // Create adds the user and creates the home directory.
 func (s *Service) Create(spec ldap.UserSpec) (*ldap.User, error) {
+	if name := strings.ToLower(strings.TrimSpace(spec.Username)); localAccount("/etc/passwd", name) {
+		return nil, fmt.Errorf("%w: %q is a local system account on this NAS; choose another user name", ldap.ErrExists, name)
+	}
 	u, err := s.LDAP.CreateUser(spec)
 	if err != nil {
 		return nil, err
@@ -162,6 +185,9 @@ func (s *Service) MigrateHomes(newBase string, move bool) error {
 // Group helpers simply forward to LDAP and flush the cache.
 
 func (s *Service) CreateGroup(spec ldap.GroupSpec) (*ldap.Group, error) {
+	if name := strings.ToLower(strings.TrimSpace(spec.Name)); localAccount("/etc/group", name) && name != s.cfg.LDAP.DockerGroup {
+		return nil, fmt.Errorf("%w: %q is a local system group on this NAS; choose another group name", ldap.ErrExists, name)
+	}
 	g, err := s.LDAP.CreateGroup(spec)
 	flushCache()
 	return g, err

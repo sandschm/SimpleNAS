@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/api'
 import { toast } from '@/composables/toast'
@@ -7,7 +7,7 @@ import { confirmDialog } from '@/composables/confirm'
 import { apiErrorText, currentLocale } from '@/i18n'
 import { fmtDate } from '@/utils'
 import ToggleRow from '@/components/ui/ToggleRow.vue'
-import { Save, RefreshCw, Download, Upload, Power, RotateCw, ShieldCheck, TriangleAlert, Play, Square, Info, Monitor, Apple, Laptop } from 'lucide-vue-next'
+import { Save, RefreshCw, Download, Upload, Power, RotateCw, ShieldCheck, TriangleAlert, Play, Square, Info, Monitor, Apple, Laptop, FolderOpen, KeyRound } from 'lucide-vue-next'
 
 const { t } = useI18n()
 const tab = ref<'general' | 'web' | 'services' | 'clients' | 'system'>('general')
@@ -79,6 +79,16 @@ async function power(action: 'reboot' | 'shutdown' | 'restart-service') {
   } catch (e) { toast.error(apiErrorText(e)) }
 }
 const host = () => (info.value?.hostname || 'nas').split('.')[0] + '.local'
+// Connection examples for the clients tab; placeholders are translated.
+const ex = computed(() => {
+  const h = host(), sh = t('settings.phShare'), us = t('settings.phUser')
+  return {
+    win: `\\\\${h}\\${sh}`,
+    smb: `smb://${h}/${sh}`,
+    cifs: `sudo mount -t cifs //${h}/${sh} /mnt/nas -o username=${us},uid=$(id -u),gid=$(id -g)`,
+    nfs: `sudo mount -t nfs ${h}:/srv/data/${sh} /mnt/nas`,
+  }
+})
 </script>
 
 <template>
@@ -187,20 +197,34 @@ const host = () => (info.value?.hostname || 'nas').split('.')[0] + '.local'
   </template>
 
   <template v-else-if="s && tab === 'clients'">
-    <div class="grid grid-3">
+    <div class="grid grid-2">
       <div class="card">
-        <div class="card-head"><h2><Laptop /> {{ t('settings.joinLinux') }}</h2></div>
-        <p class="small muted">{{ t('settings.joinLinuxHint') }}</p>
-        <pre class="xs mt-2">sudo bash join-simplenas.sh --sudo</pre>
-        <div class="btn-row mt-2"><a class="btn primary" :href="api.url('/clients/join-linux.sh')" download><Download /> {{ t('settings.joinDownload') }}</a><a class="btn" :href="api.url('/public/ca.crt')"><Download /> CA</a></div>
+        <div class="card-head"><h2><FolderOpen /> {{ t('settings.clientsShareTitle') }}</h2></div>
+        <p class="small muted">{{ t('settings.clientsShareHint') }}</p>
+        <dl class="kv mt-2">
+          <dt><Monitor class="inl" /> Windows</dt><dd><div class="xs muted">{{ t('settings.clientsShareWindows') }}</div><code>{{ ex.win }}</code></dd>
+          <dt><Apple class="inl" /> macOS</dt><dd><div class="xs muted">{{ t('settings.clientsShareMac') }}</div><code>{{ ex.smb }}</code></dd>
+          <dt><Laptop class="inl" /> Linux</dt><dd><div class="xs muted">{{ t('settings.clientsShareLinux') }}</div><code>{{ ex.smb }}</code><pre class="xs mt-1">{{ ex.cifs }}</pre></dd>
+          <dt>NFS</dt><dd><div class="xs muted">{{ t('settings.clientsShareNfs') }}</div><pre class="xs mt-1">{{ ex.nfs }}</pre></dd>
+        </dl>
+        <p class="small muted mt-2">{{ t('settings.clientsShareNote') }}</p>
       </div>
       <div class="card">
-        <div class="card-head"><h2><Apple /> {{ t('settings.macTitle') }}</h2></div>
-        <p class="small">{{ t('settings.macHint', { host: host(), base: s.ldap.base_dn }) }}</p>
-      </div>
-      <div class="card">
-        <div class="card-head"><h2><Monitor /> {{ t('settings.winTitle') }}</h2></div>
-        <p class="small">{{ t('settings.winHint', { host: host() }) }}</p>
+        <div class="card-head"><h2><KeyRound /> {{ t('settings.clientsLoginTitle') }}</h2></div>
+        <p class="small muted">{{ t('settings.clientsLoginHint') }}</p>
+        <dl class="kv mt-2">
+          <dt>{{ t('settings.clientsLdapServer') }}</dt><dd><code>ldaps://{{ host() }}:636</code></dd>
+          <dt>{{ t('settings.clientsBaseDn') }}</dt><dd><code>{{ s.ldap.base_dn }}</code></dd>
+          <dt>CA</dt><dd><a class="btn sm" :href="api.url('/public/ca.crt')"><Download /> {{ t('settings.caDownload') }}</a></dd>
+        </dl>
+        <h3 class="mt-3"><Laptop class="inl" /> {{ t('settings.clientsLoginLinux') }}</h3>
+        <p class="small muted">{{ t('settings.clientsLoginLinuxHint') }}</p>
+        <pre class="xs">sudo bash join-simplenas.sh --sudo</pre>
+        <div class="btn-row mt-1"><a class="btn primary" :href="api.url('/clients/join-linux.sh')" download><Download /> {{ t('settings.joinDownload') }}</a></div>
+        <h3 class="mt-3"><Apple class="inl" /> {{ t('settings.clientsLoginMac') }}</h3>
+        <p class="small" style="white-space: pre-line">{{ t('settings.clientsLoginMacSteps', { host: host(), base: s.ldap.base_dn }) }}</p>
+        <h3 class="mt-3"><Monitor class="inl" /> Windows</h3>
+        <p class="small muted">{{ t('settings.clientsLoginWindows') }}</p>
       </div>
     </div>
   </template>

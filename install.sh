@@ -463,6 +463,8 @@ info "slapd ready (ldaps://localhost, suffix $BASE_DN)"
 
 # ----------------------------------------------------------------- simplenas init
 step "Initialising SimpleNAS (directory entries, Samba domain, configs)"
+# init overwrites smb.conf; keep the distribution's file for uninstall.sh.
+grep -q 'Managed by SimpleNAS' /etc/samba/smb.conf 2>/dev/null || backup_once /etc/samba/smb.conf
 GEN_PW=0
 if [[ -z "$ADMIN_PASSWORD" ]] && ! grep -qE '^\s*password_hash:\s*"\$2' "$CONF" 2>/dev/null && ! grep -qE "^\s*password_hash:\s*\\\$2" "$CONF"; then
   ADMIN_PASSWORD="$(rand_alnum 14)"
