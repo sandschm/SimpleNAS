@@ -95,3 +95,30 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+func TestComposeUpdateRouteAndJob(t *testing.T) {
+	s := testServer(t)
+	s.registerJobs()
+	found := false
+	for _, k := range s.sched.Kinds() {
+		if k.Kind == "core.compose-update" {
+			found = true
+			if len(k.Params) != 2 || k.Params[0].Key != "project" || !k.Params[0].Required || k.Params[1].Key != "prune" {
+				t.Errorf("compose-update params: %+v", k.Params)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("core.compose-update is not registered")
+	}
+	srv := httptest.NewServer(s.routes())
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/api/v1/docker/projects/test/update", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("compose update without session: %d", resp.StatusCode)
+	}
+}

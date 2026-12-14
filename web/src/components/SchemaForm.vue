@@ -15,11 +15,17 @@ const props = defineProps<{
   disabled?: boolean
   /** Show validation messages for every field, not only touched ones (set after a failed save). */
   showAllErrors?: boolean
+  /** Known values per string field, offered as a datalist (e.g. compose project names); free text stays possible. */
+  suggestions?: Record<string, string[]>
 }>()
 const emit = defineEmits<{ 'update:modelValue': [v: Values] }>()
 const { t, te, locale } = useI18n()
 
 const touched = reactive(new Set<string>())
+const uid = Math.random().toString(36).slice(2, 8)
+function listId(key: string): string | undefined {
+  return props.suggestions?.[key]?.length ? `sf-${uid}-${key}` : undefined
+}
 const revealed = reactive(new Set<string>())
 const picker = ref<string | null>(null)
 const shares = ref<{ id: string; name: string; path?: string }[]>([])
@@ -127,7 +133,8 @@ function pick(p: string) {
 
         <textarea v-else-if="f.type === 'text'" :value="str(f.key)" :disabled="disabled" @input="onInput(f.key, $event)" @blur="touched.add(f.key)" />
 
-        <input v-else type="text" :value="str(f.key)" :disabled="disabled" @input="onInput(f.key, $event)" @blur="touched.add(f.key)" />
+        <input v-else type="text" :value="str(f.key)" :disabled="disabled" :list="listId(f.key)" @input="onInput(f.key, $event)" @blur="touched.add(f.key)" />
+        <datalist v-if="listId(f.key)" :id="listId(f.key)"><option v-for="s in suggestions![f.key]" :key="s" :value="s" /></datalist>
 
         <span v-if="errorFor(f.key)" class="hint danger-text">{{ errorFor(f.key) }}</span>
         <span v-else-if="f.type === 'password' && isPlaceholder(val(f.key))" class="hint">{{ t('plugins.secretKept') }}</span>

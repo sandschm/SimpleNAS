@@ -57,8 +57,10 @@ const containers = [
   { id: 'bcd234efa567', name: 'media-db-1', image: 'postgres:16', state: 'exited', status: 'Exited (0) 2 hours ago', created: 1733000000, ports: ['5432/tcp'], project: 'media', service: 'db' },
   { id: 'cde345fab678', name: 'portainer', image: 'portainer/portainer-ce', state: 'running', status: 'Up 5 days', created: 1733000000, ports: ['9443->9443/tcp'] },
 ]
-const projects = [{ name: 'media', containers: containers.slice(0, 2), running: 1 }, { name: '', containers: [containers[2]], running: 1 }]
-const files = { '': [{ name: 'Movies', is_dir: true, size: 0, mtime: 1733000000, mode: '-rwxrwx---' }, { name: 'Music', is_dir: true, size: 0, mtime: 1733000000, mode: '-rwxrwx---' }, { name: 'readme.txt', is_dir: false, size: 1234, mtime: 1733000000, mode: '-rw-rw----' }, { name: 'holiday.jpg', is_dir: false, size: 3400000, mtime: 1733000000, mode: '-rw-rw----' }], Movies: [{ name: 'film.mkv', is_dir: false, size: 4e9, mtime: 1733000000, mode: '-rw-rw----' }] }
+const projects = [
+  { name: 'media', containers: containers.slice(0, 2), running: 1, config_files: ['/srv/compose/media/compose.yaml'], working_dir: '/srv/compose/media', updatable: true },
+  { name: '', containers: [containers[2]], running: 1, config_files: [], updatable: false },
+]
 
 // ---------------------------------------------------------------------------------------------- plugins
 const L = (de, en) => ({ de, en })
@@ -155,6 +157,61 @@ function setState(p, state, delayed) {
   if (delayed) setTimeout(() => { if (p.state === state) { p.state = delayed; if (delayed === 'running' && p.health) p.health.status = p.health.status === 'unknown' ? 'ok' : p.health.status } }, 2500)
 }
 
+// ---------------------------------------------------------------------------------------------- scheduler
+const jobKinds = [
+  { kind: 'core.backup', label: L('Sicherung erstellen', 'Create backup'), description: L('Sichert Konfiguration, Zustand und LDAP-Verzeichnis.', 'Archives configuration, state and the LDAP directory.'), params: [{ key: 'reason', type: 'string', label: L('Grund', 'Reason') }], source: 'core' },
+  { kind: 'core.compose-update', label: L('Compose-Projekt aktualisieren', 'Update compose project'), description: L('Zieht neue Images für ein Docker-Compose-Projekt und erstellt dessen Container neu.', 'Pulls new images for a Docker Compose project and recreates its containers.'), params: [{ key: 'project', type: 'string', label: L('Compose-Projekt', 'Compose project'), required: true }, { key: 'prune', type: 'bool', label: L('Alte Images löschen', 'Prune old images'), default: false }], source: 'core' },
+  { kind: 'core.prune-backups', label: L('Alte Sicherungen löschen', 'Prune backups'), params: [{ key: 'keep', type: 'int', label: L('Behalten', 'Keep'), default: 10, min: 1 }], source: 'core' },
+  { kind: 'core.update-check', label: L('Nach Updates suchen', 'Check for updates'), params: [], source: 'core' },
+  { kind: 'plugin.clamav.scan', label: L('Freigabe scannen', 'Scan share'), params: [{ key: 'share_id', type: 'share', label: L('Freigabe', 'Share'), required: true }, { key: 'deep', type: 'bool', label: L('Archive entpacken', 'Unpack archives'), default: false }], source: 'plugin:clamav' },
+]
+const scheduleList = [
+  { id: 'a1b2c3d4', name: 'Update-Prüfung', kind: 'core.update-check', params: {}, cron: '0 4 * * *', enabled: true, timeout_minutes: 120, created: '2026-12-14T00:00:00Z', updated: '2026-12-14T00:00:00Z', last_run: { id: 'r1', started: '2026-12-14T04:00:00Z', finished: '2026-12-14T04:00:02Z', ok: false, message: 'repository sandschm/SimpleNAS not found' }, next_run: '2026-12-15T04:00:00Z', orphaned: false, running: false },
+  { id: 'b2c3d4e5', name: 'Compose: media', kind: 'core.compose-update', params: { project: 'media', prune: true }, cron: '0 4 * * 0', enabled: true, timeout_minutes: 120, created: '2026-12-14T00:00:00Z', updated: '2026-12-14T00:00:00Z', last_run: { id: 'r2', started: '2026-12-14T04:00:00Z', finished: '2026-12-14T04:01:12Z', ok: true, message: 'media: 1 container(s) recreated' }, next_run: '2026-12-21T04:00:00Z', orphaned: false, running: false },
+  { id: 'c3d4e5f6', name: 'Virenscan Media', kind: 'plugin.clamav.scan', params: { share_id: 'a1', deep: false }, cron: '0 2 * * *', enabled: false, timeout_minutes: 240, created: '2026-12-10T00:00:00Z', updated: '2026-12-12T00:00:00Z', last_run: null, next_run: null, orphaned: false, running: false },
+  { id: 'd4e5f6a7', name: 'Alter Plugin-Job', kind: 'plugin.gone.job', params: {}, cron: '@weekly', enabled: true, timeout_minutes: 120, created: '2026-11-01T00:00:00Z', updated: '2026-11-01T00:00:00Z', last_run: null, next_run: null, orphaned: true, running: false },
+]
+const runHistory = {
+  a1b2c3d4: [{ id: 'r1', schedule_id: 'a1b2c3d4', kind: 'core.update-check', trigger: 'cron', started: '2026-12-14T04:00:00Z', finished: '2026-12-14T04:00:02Z', ok: false, message: 'repository sandschm/SimpleNAS not found', log: ['GET https://api.github.com/repos/sandschm/SimpleNAS/releases/latest', '404 Not Found'] }],
+  b2c3d4e5: [{ id: 'r2', schedule_id: 'b2c3d4e5', kind: 'core.compose-update', trigger: 'cron', started: '2026-12-14T04:00:00Z', finished: '2026-12-14T04:01:12Z', ok: true, message: 'media: 1 container(s) recreated', log: composeLog('media', true) }],
+}
+function composeLog(name, changed) {
+  return [
+    `$ docker compose -p ${name} -f /srv/compose/${name}/compose.yaml --project-directory /srv/compose/${name} pull --ignore-buildable`,
+    ' jellyfin Pulling', ' jellyfin Pulled',
+    `$ docker compose -p ${name} -f /srv/compose/${name}/compose.yaml --project-directory /srv/compose/${name} up -d --remove-orphans`,
+    ...(changed ? [` Container ${name}-jellyfin-1 Recreated`, ` Container ${name}-jellyfin-1 Started`] : [` Container ${name}-jellyfin-1 Running`]),
+  ]
+}
+const scheduleOrFail = (id) => { const s = scheduleList.find((x) => x.id === id); if (!s) throw [404, { error: 'schedule not found', code: 'not_found' }]; return s }
+function applySpec(s, b) {
+  if (!b.name || !String(b.name).trim()) throw [400, { error: 'invalid schedule: name is required', code: 'bad_request' }]
+  if (!jobKinds.find((k) => k.kind === b.kind) && !(s.kind && s.kind === b.kind)) throw [400, { error: `unknown job kind: "${b.kind}"`, code: 'unknown_kind' }]
+  if (!/^(@(hourly|daily|weekly|monthly|yearly)|\S+ \S+ \S+ \S+ \S+)$/.test(String(b.cron || '').trim())) throw [400, { error: 'invalid cron expression', code: 'invalid_cron' }]
+  const kind = jobKinds.find((k) => k.kind === b.kind)
+  for (const p of kind?.params || []) if (p.required && (b.params?.[p.key] === undefined || b.params?.[p.key] === '')) throw [400, { error: `invalid parameters: missing required parameter "${p.key}"`, code: 'invalid_params' }]
+  Object.assign(s, { name: b.name.trim(), kind: b.kind, params: b.params || {}, cron: String(b.cron).trim(), enabled: b.enabled !== false, timeout_minutes: b.timeout_minutes || 120, updated: now(), orphaned: !kind })
+  s.next_run = s.enabled && kind ? new Date(Date.now() + 36e5).toISOString() : null
+  return s
+}
+function startRun(s, trigger) {
+  if (s.running) throw [409, { error: 'a run is already active', code: 'running' }]
+  const run = { id: Math.random().toString(16).slice(2, 10), schedule_id: s.id, kind: s.kind, trigger, started: now(), ok: null, message: '', log: [] }
+  runHistory[s.id] = [run, ...(runHistory[s.id] || [])].slice(0, 20)
+  s.last_run = { id: run.id, started: run.started, ok: null }
+  s.running = true
+  setTimeout(() => {
+    const ok = s.kind !== 'core.update-check'
+    run.finished = now(); run.ok = ok
+    run.message = s.kind === 'core.compose-update' ? `${s.params.project}: up to date` : ok ? 'done' : 'repository sandschm/SimpleNAS not found'
+    run.log = s.kind === 'core.compose-update' ? composeLog(s.params.project, false) : ['step 1', 'step 2']
+    s.last_run = { id: run.id, started: run.started, finished: run.finished, ok, message: run.message }
+    s.running = false
+  }, 4000)
+  return run.id
+}
+const files = { '': [{ name: 'Movies', is_dir: true, size: 0, mtime: 1733000000, mode: '-rwxrwx---' }, { name: 'Music', is_dir: true, size: 0, mtime: 1733000000, mode: '-rwxrwx---' }, { name: 'readme.txt', is_dir: false, size: 1234, mtime: 1733000000, mode: '-rw-rw----' }, { name: 'holiday.jpg', is_dir: false, size: 3400000, mtime: 1733000000, mode: '-rw-rw----' }], Movies: [{ name: 'film.mkv', is_dir: false, size: 4e9, mtime: 1733000000, mode: '-rw-rw----' }] }
+
 // ---------------------------------------------------------------------------------------------- update / backups
 const breaking = !!process.env.MOCK_UPGRADE
 const update = {
@@ -223,6 +280,9 @@ const routes = {
   'GET /storage/browse': (_, q) => { const p = q.get('path') || '/media/simplenas'; return { path: p, parent: path.posix.dirname(p), dirs: p === '/' ? [{ name: 'media', path: '/media' }, { name: 'srv', path: '/srv' }] : p.startsWith('/srv') ? [{ name: 'quarantine', path: '/srv/quarantine' }, { name: 'homes', path: '/srv/homes' }] : [{ name: 'data', path: '/media/simplenas/data' }, { name: 'stick', path: '/media/simplenas/stick' }] } },
   'GET /docker/info': () => ({ available: true, info: { version: '26.1.3', api_version: '1.45', containers: 3, containers_running: 2, images: 12, compose_version: '2.27.1' } }),
   'GET /docker/containers': () => ({ available: true, containers, projects }),
+  'GET /jobs': () => ({ kinds: jobKinds }),
+  'GET /schedules': () => ({ schedules: scheduleList }),
+  'POST /schedules': (b) => { const sc = applySpec({ id: Math.random().toString(16).slice(2, 10), created: now(), last_run: null, running: false }, b); scheduleList.push(sc); return [201, sc] },
   'GET /files/roots': () => [{ id: 'home', name: 'Home (alice)', path: '/srv/homes/alice', writable: true, kind: 'home' }, { id: 'share:a1', name: 'Media', path: '/media/simplenas/data/media', writable: true, kind: 'share' }, { id: 'share:a3', name: 'Stick', path: '/media/simplenas/stick', writable: false, kind: 'share' }],
   'GET /files/list': (_, q) => files[q.get('path') || ''] || [],
 
@@ -266,6 +326,19 @@ const dyn = [
   ['DELETE', /^\/plugins\/(?<id>[^/]+)$/, (_b, q, p) => { const i = pluginList.findIndex((x) => x.id === p.id); if (i < 0) throw [404, { error: 'plugin not found', code: 'not_found' }]; pluginList.splice(i, 1); if (q.get('purge') === 'true') delete pluginSettings[p.id]; return [204, null] }],
   ['GET', /^\/plugins\/(?<id>[^/]+)\/log$/, (_b, q, p) => { pluginOrFail(p.id); return { lines: pluginLogs(p.id).slice(-Number(q.get('tail') || 200)) } }],
   ['GET', /^\/plugins\/(?<id>[^/]+)\/api\/status$/, (_b, _q, p, req) => ({ ok: true, plugin: p.id, user: req.headers['x-simplenas-user'] || (session && session.username), message: 'Hello from the plugin process', last_sync: '2026-12-11T03:00:00Z', remotes: ['gdrive', 'onedrive'] })],
+  ['GET', /^\/schedules\/(?<id>[^/]+)$/, (_b, _q, p) => scheduleOrFail(p.id)],
+  ['PUT', /^\/schedules\/(?<id>[^/]+)$/, (b, _q, p) => applySpec(scheduleOrFail(p.id), b)],
+  ['DELETE', /^\/schedules\/(?<id>[^/]+)$/, (_b, _q, p) => { const i = scheduleList.findIndex((x) => x.id === p.id); if (i < 0) throw [404, { error: 'schedule not found', code: 'not_found' }]; scheduleList.splice(i, 1); delete runHistory[p.id]; return [204, null] }],
+  ['POST', /^\/schedules\/(?<id>[^/]+)\/run$/, (_b, _q, p) => [202, { run_id: startRun(scheduleOrFail(p.id), 'manual') }]],
+  ['GET', /^\/schedules\/(?<id>[^/]+)\/runs$/, (_b, _q, p) => { scheduleOrFail(p.id); return { runs: runHistory[p.id] || [] } }],
+  ['POST', /^\/docker\/projects\/(?<name>[^/]+)\/update$/, (b, _q, p) => {
+    const pr = projects.find((x) => x.name === decodeURIComponent(p.name))
+    if (!pr) throw [404, { error: `compose project not found: "${p.name}"`, code: 'not_found' }]
+    if (!pr.updatable) throw [400, { error: 'compose project has no config files', code: 'not_updatable' }]
+    if (p.name === 'fail') throw [500, { error: 'docker compose pull failed: exit status 1', code: 'compose_failed', log: composeLog(p.name, false).slice(0, 2).concat(['Error response from daemon: manifest unknown', 'error: exit status 1']).join('\n') }]
+    const log = composeLog(pr.name, true).concat(b.prune ? ['$ docker image prune -f', 'Total reclaimed space: 212.4MB'] : []).join('\n')
+    return { ok: true, log }
+  }],
   ['GET', /^\/system\/backups\/(?<name>[^/]+)$/, (_b, _q, p) => { if (!backups.find((x) => x.name === p.name)) throw [404, { error: 'not found', code: 'not_found' }]; return ['download', p.name] }],
   ['DELETE', /^\/system\/backups\/(?<name>[^/]+)$/, (_b, _q, p) => { backups = backups.filter((x) => x.name !== p.name); return [204, null] }],
 ]

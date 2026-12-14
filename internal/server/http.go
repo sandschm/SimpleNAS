@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"simplenas/internal/auth"
+	"simplenas/internal/docker"
 	"simplenas/internal/files"
 	"simplenas/internal/httpx"
 	"simplenas/internal/ldap"
@@ -36,8 +37,12 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 func fail(w http.ResponseWriter, err error) {
 	var cmdErr *sysutil.CmdError
 	switch {
-	case errors.Is(err, ldap.ErrNotFound), errors.Is(err, shares.ErrNotFound), errors.Is(err, storage.ErrNotFound), errors.Is(err, files.ErrNotFound):
+	case errors.Is(err, ldap.ErrNotFound), errors.Is(err, shares.ErrNotFound), errors.Is(err, storage.ErrNotFound), errors.Is(err, files.ErrNotFound), errors.Is(err, docker.ErrProjectNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, docker.ErrNotUpdatable):
+		writeError(w, http.StatusBadRequest, "not_updatable", err.Error())
+	case errors.Is(err, docker.ErrUpdateRunning):
+		writeError(w, http.StatusConflict, "running", err.Error())
 	case errors.Is(err, users.ErrLocalAccount):
 		writeError(w, http.StatusConflict, "local_account", err.Error())
 	case errors.Is(err, ldap.ErrExists), errors.Is(err, shares.ErrNameTaken):

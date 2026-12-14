@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -581,4 +582,43 @@ func (s *Server) handleDockerLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"logs": logs})
+}
+
+// composeUpdateTimeout bounds a manual compose update started from the UI.
+const composeUpdateTimeout = 10 * time.Minute
+
+// handleDockerUpdateProject runs docker compose pull + up -d for one
+// project synchronously and answers {ok, log}. The optional body
+// {"prune": true} also prunes dangling images afterwards. A failed compose
+// step answers 500 compose_failed with the log collected so far.
+func (s *Server) handleDockerUpdateProject(w http.ResponseWriter, r *http.Request) {
+	if !s.docker.Available() {
+		writeError(w, http.StatusServiceUnavailable, "docker_unavailable", "docker is not available (socket missing)")
+		return
+	}
+	var body struct {
+		Prune bool `json:"prune"`
+	}
+	if r.ContentLength != 0 && !decode(w, r, &body) {
+		return
+	}
+	// The update must finish even when the browser gives up: a half
+	// recreated stack is worse than a late answer.
+	ctx, cancel := context.WithTimeout(bg(r), composeUpdateTimeout)
+	defer cancel()
+	name := r.PathValue("name")
+	s.log.Info("compose update started", "project", name, "prune", body.Prune, "user", principalFrom(r).Username)
+	log, err := s.docker.UpdateProject(ctx, name, docker.UpdateOptions{Prune: body.Prune})
+	if err != nil {
+		var ue *docker.UpdateError
+		if errors.As(err, &ue) {
+			s.log.Warn("compose update failed", "project", name, "step", ue.Step, "err", ue.Err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "compose_failed", "log": ue.Output})
+			return
+		}
+		fail(w, err)
+		return
+	}
+	s.log.Info("compose update finished", "project", name)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "log": log})
 }

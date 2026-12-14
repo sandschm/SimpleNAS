@@ -10,7 +10,7 @@ import { api } from '@/api'
 import { buildPluginNav, navLabel } from '@/lib/pluginNav'
 import { pluginIcon } from '@/lib/pluginIcons'
 import {
-  LayoutDashboard, FolderOpen, HardDrive, Share2, Users, Container, Settings, LogOut, Sun, Moon, Menu, Server, CircleUserRound, Languages, Puzzle, TriangleAlert,
+  LayoutDashboard, FolderOpen, HardDrive, Share2, Users, Container, Settings, LogOut, Sun, Moon, Menu, Server, CircleUserRound, Languages, Puzzle, TriangleAlert, CalendarClock,
 } from 'lucide-vue-next'
 
 const { t, locale } = useI18n()
@@ -42,6 +42,7 @@ const nav = computed(() => {
         { to: '/users', icon: Users, label: t('nav.users') },
         { to: '/docker', icon: Container, label: t('nav.docker') },
         { to: '/plugins', icon: Puzzle, label: t('nav.plugins') },
+        { to: '/schedules', icon: CalendarClock, label: t('nav.schedules') },
         { to: '/settings', icon: Settings, label: t('nav.settings') },
       ]
     : [

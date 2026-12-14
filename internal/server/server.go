@@ -158,6 +158,8 @@ func (s *Server) registerJobs() {
 	}
 	k, h := s.update.CheckJob()
 	s.sched.Register(k, h)
+	ck, ch := s.docker.ComposeUpdateJob()
+	s.sched.Register(ck, ch)
 	if s.cfg.Update.Check {
 		if _, created, err := s.sched.Ensure(scheduler.Spec{Name: "Update-Prüfung", Kind: "core.update-check", Cron: "0 4 * * *"}); err != nil {
 			s.log.Warn("ensure update-check schedule", "err", err)
@@ -256,6 +258,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/docker/containers", adm(s.handleDockerContainers))
 	mux.HandleFunc("POST /api/v1/docker/containers/{id}/{action}", adm(s.handleDockerAction))
 	mux.HandleFunc("GET /api/v1/docker/containers/{id}/logs", adm(s.handleDockerLogs))
+	mux.HandleFunc("POST /api/v1/docker/projects/{name}/update", adm(s.handleDockerUpdateProject))
 
 	s.sched.RegisterRoutes(mux, adm)
 	s.update.RegisterRoutes(mux, adm)

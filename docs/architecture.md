@@ -285,7 +285,7 @@ neu schreiben, `systemctl start simplenas`, Status `rolled_back`.
   je Zeitplan als Ring der letzten 20 (`runs/<id>.json`).
 * **Job-Art** (`Kind`): `{kind, label{de,en}, description{de,en}, params []ParamSpec, source}`.
   `source` ist `core` oder `plugin:<id>`. Kern-Arten: `core.update-check`,
-  `core.backup`, `core.prune-backups`. Plugins liefern ihre Arten im
+  `core.backup`, `core.prune-backups`, `core.compose-update`. Plugins liefern ihre Arten im
   Manifest; der Plugin-Manager registriert sie als `plugin.<id>.<kind>`
   beim Aktivieren und entfernt sie beim Deaktivieren (bestehende
   Zeitpläne bleiben erhalten und werden als `orphaned` angezeigt).
@@ -306,7 +306,26 @@ neu schreiben, `systemctl start simplenas`, Status `rolled_back`.
 * API (admin): `GET /api/v1/jobs` (Arten), `GET/POST /api/v1/schedules`,
   `GET/PUT/DELETE /api/v1/schedules/{id}`, `POST /api/v1/schedules/{id}/run`,
   `GET /api/v1/schedules/{id}/runs`. Fehlercodes: `unknown_kind`,
-  `invalid_cron`, `invalid_params`, `not_found`.
+  `invalid_cron`, `invalid_params`, `not_found`, `running`.
+* **Compose-Update** (`core.compose-update`, Paket `internal/docker`):
+  Parameter `project` (string, Pflicht; die Oberfläche bietet die bekannten
+  Projektnamen an) und `prune` (bool, Default false). Der Handler sucht das
+  Projekt in der Container-Liste, liest aus den Labels
+  `com.docker.compose.project.config_files` (kommagetrennt),
+  `….working_dir` und `….environment_file` und führt
+  `docker compose -p <name> -f <datei>… --project-directory <dir>
+  [--env-file <datei>…] pull --ignore-buildable`, dann `… up -d
+  --remove-orphans` und mit `prune` zusätzlich `docker image prune -f` aus.
+  Jede Ausgabezeile landet im Lauf-Protokoll; die Meldung fasst zusammen,
+  wie viele Container neu erstellt wurden. Projekte ohne Config-Datei in
+  den Labels (`updatable: false` in `GET /api/v1/docker/containers`) werden
+  abgewiesen; je Projekt läuft höchstens ein Update gleichzeitig. Der
+  Kommandoaufruf ist als `Runner` injizierbar, die Tests rufen nie Docker.
+  Manuell: `POST /api/v1/docker/projects/{name}/update` (admin, Body
+  optional `{"prune": true}`) läuft synchron mit 10 Minuten Zeitlimit und
+  antwortet `{ok, log}`; ein gescheiterter Compose-Schritt antwortet 500
+  `compose_failed` mit dem bis dahin gesammelten `log`, dazu `not_found`,
+  `not_updatable` (400) und `running` (409).
 * Go-API (vereinfacht):
 
   ```go
@@ -577,8 +596,23 @@ simplenas schedule list | run ID
   *Archiv hochladen*, *Rollback*; Fortschritt aus der Statusdatei; Banner
   bei `maintenance`.
 * **Freigabe-Editor**: Abschnitt für Plugin-Optionen.
-* Zeitpläne bekommen in einem späteren Schritt eine eigene Seite; die API
-  steht bereits.
+* **Zeitpläne** (`/schedules`, Navigationseintrag mit Kalender-Uhr): alle
+  Zeitpläne gruppiert nach Quelle (Kern, je Plugin, verwaist) mit Aufgabe,
+  Cron (Vorgabe oder Ausdruck), Schalter *Aktiv*, nächstem und letztem
+  Lauf, *Jetzt ausführen*, Bearbeiten, Löschen und einem Seitenpanel mit
+  der Lauf-Historie samt Protokoll. Der Dialog *Neuer Zeitplan* zieht die
+  Aufgaben aus `GET /api/v1/jobs` und rendert ihre Parameter mit dem
+  Schema-Formular (für `core.compose-update` mit den Projektnamen als
+  Vorschlagsliste); Cron-Vorgaben täglich 04:00, wöchentlich (So), monatlich
+  (1.) oder eigener Ausdruck, dazu Zeitlimit und Schalter. Die reine Logik
+  (Vorgaben, Gruppierung, Spec-Aufbau, Laufzustand) liegt in
+  `web/src/lib/schedules.ts` mit vitest-Tests.
+* **Docker**: je Compose-Projekt die Knöpfe *Aktualisieren* (Bestätigung
+  mit Option *alte Images löschen*, Spinner, Protokoll im Dialog) und
+  *Zeitplan* (legt den Zeitplan `core.compose-update` des Projekts an,
+  ändert oder löscht ihn; zeigt nächsten Lauf und letztes Ergebnis). Die
+  Compose-Dateien des Projekts stehen unter dem Projektnamen; Projekte ohne
+  Compose-Datei in den Labels sind nicht aktualisierbar.
 
 ## 10. Teststrategie
 
@@ -588,13 +622,15 @@ simplenas schedule list | run ID
   `update` (Release-Parsing gegen `httptest`, Asset-Wahl, Prüfsummen,
   Entpacken mit Angriffsfällen, Statusdatei, Aufrufargumente des
   Launchers), `scheduler` (Cron, Fake-Clock, Überlappung, Timeout,
-  Persistenz, Historie), `plugins` (Manifest-Validierung, Paketprüfung,
+  Persistenz, Historie), `docker` (Label-Parsing, Compose-Argumente,
+  Update-Schritte mit Fake-Runner, Sperre je Projekt), `plugins` (Manifest-Validierung, Paketprüfung,
   Einstellungen inkl. Geheimnisse, Lebenszyklus mit In-Prozess-Plugin über
   das SDK auf einem temporären Socket, Proxy, Hooks, Kern-API mit
   Fake-apt/-systemctl, Fragment-Filter), `pluginsdk` (Protokoll-Routen,
   Host-Client), `shares`/`samba` (Optionen, `Extra`).
 * **Frontend**: `vue-tsc` und `vitest` für Hilfslogik (Schema-Formular,
-  Versionsanzeige, Update-Zustand, Icon-Zuordnung).
+  Versionsanzeige, Update-Zustand, Icon-Zuordnung, Zeitpläne: Cron-Vorgaben,
+  Gruppierung, Spec-Aufbau, Laufzustand).
 * **Skripte**: `bash -n` und `shellcheck` für `install.sh`/`uninstall.sh`
   (`make lint`), Hardware-Durchläufe nach [testing.md](testing.md).
 * **Beispiel-Plugin** `plugins/example` (Go, SDK) dient als Vorlage, als

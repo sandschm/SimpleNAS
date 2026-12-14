@@ -177,7 +177,7 @@ async function enable() {
     <div v-else-if="!showIframe && !(plugin.jobs?.length)" class="card empty small">{{ t('plugins.noUi') }}</div>
 
     <div v-if="plugin.jobs?.length" class="card">
-      <div class="card-head"><h2><CalendarClock /> {{ t('schedules.title') }}</h2></div>
+      <div class="card-head"><h2><CalendarClock /> {{ t('schedules.tasks') }}</h2></div>
       <p class="small muted">{{ t('schedules.hint') }}</p>
       <table class="tbl mt-1">
         <thead><tr><th>{{ t('schedules.kind') }}</th><th>{{ t('common.name') }}</th><th>{{ t('schedules.params') }}</th></tr></thead>

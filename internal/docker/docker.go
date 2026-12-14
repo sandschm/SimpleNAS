@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,6 +23,10 @@ import (
 type Client struct {
 	socket string
 	http   *http.Client
+	run    Runner // executes docker compose; defaultRunner when nil
+
+	updMu    sync.Mutex
+	updating map[string]bool // compose projects with an update in progress
 }
 
 // New returns a client for the given socket path.
@@ -32,7 +37,7 @@ func New(socket string) *Client {
 			return d.DialContext(ctx, "unix", socket)
 		},
 	}
-	return &Client{socket: socket, http: &http.Client{Transport: tr, Timeout: 60 * time.Second}}
+	return &Client{socket: socket, http: &http.Client{Transport: tr, Timeout: 60 * time.Second}, run: defaultRunner, updating: map[string]bool{}}
 }
 
 // Available reports whether the socket exists.
@@ -88,7 +93,21 @@ type Container struct {
 	Ports   []string `json:"ports"`
 	Project string   `json:"project,omitempty"`
 	Service string   `json:"service,omitempty"`
+	// Compose metadata from the container labels; empty for standalone
+	// containers and for projects started by older compose versions.
+	ConfigFiles []string `json:"config_files,omitempty"`
+	WorkingDir  string   `json:"working_dir,omitempty"`
+	EnvFiles    []string `json:"env_files,omitempty"`
 }
+
+// Compose labels read from containers.
+const (
+	labelProject     = "com.docker.compose.project"
+	labelService     = "com.docker.compose.service"
+	labelConfigFiles = "com.docker.compose.project.config_files"
+	labelWorkingDir  = "com.docker.compose.project.working_dir"
+	labelEnvFiles    = "com.docker.compose.project.environment_file"
+)
 
 type apiContainer struct {
 	ID      string            `json:"Id"`
@@ -116,8 +135,10 @@ func (c *Client) ListContainers(ctx context.Context) ([]Container, error) {
 	for _, r := range raw {
 		ct := Container{
 			ID: r.ID[:min(12, len(r.ID))], Image: r.Image, State: r.State, Status: r.Status, Created: r.Created,
-			Project: r.Labels["com.docker.compose.project"], Service: r.Labels["com.docker.compose.service"],
-			Ports: []string{},
+			Project: r.Labels[labelProject], Service: r.Labels[labelService],
+			ConfigFiles: splitPaths(r.Labels[labelConfigFiles]), WorkingDir: strings.TrimSpace(r.Labels[labelWorkingDir]),
+			EnvFiles: splitPaths(r.Labels[labelEnvFiles]),
+			Ports:    []string{},
 		}
 		if len(r.Names) > 0 {
 			ct.Name = strings.TrimPrefix(r.Names[0], "/")
@@ -245,6 +266,15 @@ type Project struct {
 	Name       string      `json:"name"`
 	Containers []Container `json:"containers"`
 	Running    int         `json:"running"`
+	// ConfigFiles, WorkingDir and EnvFiles come from the labels of the
+	// project's containers (all containers of a project carry the same
+	// values; the first container that has them wins).
+	ConfigFiles []string `json:"config_files"`
+	WorkingDir  string   `json:"working_dir,omitempty"`
+	EnvFiles    []string `json:"env_files,omitempty"`
+	// Updatable is true when UpdateProject can run docker compose for the
+	// project: it has a name and at least one config file.
+	Updatable bool `json:"updatable"`
 }
 
 // Projects groups containers by compose project; standalone containers are
@@ -254,13 +284,21 @@ func Projects(containers []Container) []Project {
 	for _, ct := range containers {
 		p, ok := byName[ct.Project]
 		if !ok {
-			p = &Project{Name: ct.Project}
+			p = &Project{Name: ct.Project, ConfigFiles: []string{}}
 			byName[ct.Project] = p
 		}
 		p.Containers = append(p.Containers, ct)
 		if ct.State == "running" {
 			p.Running++
 		}
+		if len(p.ConfigFiles) == 0 && len(ct.ConfigFiles) > 0 && p.Name != "" {
+			p.ConfigFiles = append([]string(nil), ct.ConfigFiles...)
+			p.WorkingDir = ct.WorkingDir
+			p.EnvFiles = append([]string(nil), ct.EnvFiles...)
+		}
+	}
+	for _, p := range byName {
+		p.Updatable = p.Name != "" && len(p.ConfigFiles) > 0
 	}
 	out := make([]Project, 0, len(byName))
 	for _, p := range byName {
@@ -279,4 +317,24 @@ func Projects(containers []Container) []Project {
 func ParsePort(s string) int {
 	n, _ := strconv.Atoi(s)
 	return n
+}
+
+// splitPaths parses a comma-separated label value (compose writes
+// config_files and environment_file that way) into trimmed, non-empty,
+// de-duplicated paths in their original order.
+func splitPaths(label string) []string {
+	if strings.TrimSpace(label) == "" {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, part := range strings.Split(label, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" || seen[part] {
+			continue
+		}
+		seen[part] = true
+		out = append(out, part)
+	}
+	return out
 }

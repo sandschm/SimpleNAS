@@ -17,6 +17,7 @@ export const router = createRouter({
         { path: 'users', name: 'users', component: () => import('./views/Users.vue'), meta: { admin: true, title: 'nav.users' } },
         { path: 'docker', name: 'docker', component: () => import('./views/Docker.vue'), meta: { admin: true, title: 'nav.docker' } },
         { path: 'plugins', name: 'plugins', component: () => import('./views/Plugins.vue'), meta: { admin: true, title: 'nav.plugins' } },
+        { path: 'schedules', name: 'schedules', component: () => import('./views/Schedules.vue'), meta: { admin: true, title: 'nav.schedules' } },
         {
           path: 'plugins/:id',
           name: 'plugin',
