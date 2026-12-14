@@ -88,6 +88,7 @@ type Manager struct {
 	locale      string
 	memoryMB    func() int
 	lookPath    func(string) (string, error)
+	startWait   time.Duration // how long enable/update wait for a plugin to run
 	jobs        JobRegistry
 	host        HostServices
 	httpc       *http.Client
@@ -125,7 +126,8 @@ func New(o Options) *Manager {
 	return &Manager{
 		paths: o.Paths, store: o.Store, launcher: o.Launcher, clock: o.Clock, log: o.Log,
 		coreVersion: o.CoreVersion, arch: o.Arch, locale: o.Locale, memoryMB: o.MemoryMB, lookPath: o.LookPath,
-		jobs: o.Jobs, host: o.Host, httpc: o.HTTPClient, catalogURL: o.Catalog, onShares: o.OnShares,
+		startWait: handshakeTimeout + 5*time.Second,
+		jobs:      o.Jobs, host: o.Host, httpc: o.HTTPClient, catalogURL: o.Catalog, onShares: o.OnShares,
 		ctx: context.Background(), insts: map[string]*instance{}, tokens: map[string]string{}, tasks: newTaskList(), busy: map[string]bool{},
 	}
 }
@@ -264,27 +266,26 @@ func (m *Manager) stopInstance(in *instance) {
 	in.setState(StateStopped, "")
 }
 
-// waitRunning blocks until the instance has started, fails, or d passes.
-// A plugin whose handshake succeeded and whose install hook is at work
-// counts as started: the hook may take minutes (packages, downloads) under
-// its own time limit, and its outcome shows in the plugin's state. Treating
-// a slow hook as a failed start would roll an update back in the middle of
-// the new version's setup.
-func (m *Manager) waitRunning(in *instance, d time.Duration) error {
-	deadline := time.Now().Add(d)
+// waitRunning blocks until the instance runs, fails, or the start wait
+// passes. A plugin whose handshake succeeded and whose install hook is
+// still at work when the wait is over counts as started: the hook may take
+// minutes (packages, downloads) under its own time limit, and its outcome
+// shows in the plugin's state. Treating a slow hook as a failed start would
+// roll an update back in the middle of the new version's setup.
+func (m *Manager) waitRunning(in *instance) error {
+	deadline := time.Now().Add(m.startWait)
 	for {
 		s, msg, _ := in.snapshot()
 		switch s {
 		case StateRunning:
 			return nil
-		case StateStarting:
-			if msg == installingState {
-				return nil
-			}
 		case StateError, StateIncompatible, StateStopped:
 			return fmt.Errorf("%w: %s (%s)", ErrNotRunning, s, msg)
 		}
 		if time.Now().After(deadline) {
+			if s == StateStarting && msg == installingState {
+				return nil
+			}
 			return fmt.Errorf("%w: still %s (%s)", ErrNotRunning, s, msg)
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -337,7 +338,7 @@ func (m *Manager) Enable(ctx context.Context, id string) error {
 	in.crashes = nil
 	in.mu.Unlock()
 	m.launch(in)
-	err := m.waitRunning(in, handshakeTimeout+5*time.Second)
+	err := m.waitRunning(in)
 	m.sharesDirty(in)
 	return err
 }
@@ -388,7 +389,7 @@ func (m *Manager) Restart(ctx context.Context, id string) error {
 	in.crashes = nil
 	in.mu.Unlock()
 	m.launch(in)
-	return m.waitRunning(in, handshakeTimeout+5*time.Second)
+	return m.waitRunning(in)
 }
 
 // InstallFromFile installs or updates a plugin from a package on disk.
@@ -457,7 +458,7 @@ func (m *Manager) InstallFromFile(ctx context.Context, tarGz, sha256, source str
 	in.log.Add(fmt.Sprintf("core: installed version %s (%s)", mf.Version, source))
 	if wasEnabled {
 		m.launch(in)
-		if err := m.waitRunning(in, handshakeTimeout+5*time.Second); err != nil {
+		if err := m.waitRunning(in); err != nil {
 			// roll back to the previous package
 			m.stopInstance(in)
 			in.log.Add("core: new version failed to start, restoring the previous package: " + err.Error())
@@ -500,7 +501,7 @@ func (m *Manager) Uninstall(ctx context.Context, id string, purge bool) error {
 			in.crashes = nil
 			in.mu.Unlock()
 			m.launch(in)
-			if err := m.waitRunning(in, handshakeTimeout+5*time.Second); err != nil {
+			if err := m.waitRunning(in); err != nil {
 				in.log.Add("core: could not start the plugin for its uninstall hook: " + err.Error())
 			}
 		}

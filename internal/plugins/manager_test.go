@@ -513,7 +513,7 @@ func TestInstallEnableLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	in, _ := m2.get("example")
-	if err := m2.waitRunning(in, 5*time.Second); err != nil {
+	if err := m2.waitRunning(in); err != nil {
 		t.Fatalf("autostart: %v", err)
 	}
 	m2.Stop()
@@ -997,20 +997,18 @@ func TestUpdateAndRollback(t *testing.T) {
 }
 
 // A slow install hook (apt, downloads) is not a failed start: enabling
-// returns while the hook runs, and an update is not rolled back under it.
+// returns once the start wait is over although the hook still runs, and an
+// update is not rolled back under it.
 func TestSlowInstallHook(t *testing.T) {
 	r := newRig(t)
+	r.m.startWait = 300 * time.Millisecond
 	r.install(testManifestFor("example", "0.1.0"))
 	gate := make(chan struct{})
 	r.plugin.mu.Lock()
 	r.plugin.installGate = gate
 	r.plugin.mu.Unlock()
-	start := time.Now()
 	if err := r.m.Enable(r.ctx, "example"); err != nil {
 		t.Fatalf("enable while the install hook runs: %v", err)
-	}
-	if time.Since(start) > 5*time.Second {
-		t.Fatalf("enable waited %s for the hook", time.Since(start))
 	}
 	if v := r.view("example"); v.State != StateStarting || v.Error == nil || *v.Error != installingState {
 		t.Fatalf("while installing: %+v", v)
