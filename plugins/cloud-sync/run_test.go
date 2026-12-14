@@ -227,7 +227,8 @@ func TestRunCancelAndConcurrency(t *testing.T) {
 	if _, err := p.runner.Start(task, runOptions{}); err != errRunning {
 		t.Fatalf("second start should be refused: %v", err)
 	}
-	if err := p.saveTask(ctx, task, task); err == nil {
+	edited := *task // the API hands saveTask its own copy; the runner keeps reading task
+	if err := p.saveTask(ctx, &edited, task); err == nil {
 		t.Fatal("editing a running task should be refused")
 	}
 	if !p.runner.IsRunning(task.ID) || len(p.runner.RunningNames()) != 1 {

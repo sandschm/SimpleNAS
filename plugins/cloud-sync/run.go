@@ -127,9 +127,17 @@ func (b *logBuf) Lines() ([]string, int) {
 }
 
 type activeRun struct {
+	mu     sync.Mutex // guards the fields of run while rclone works; the page reads snapshots
 	run    *Run
 	buf    *logBuf
 	cancel context.CancelFunc
+}
+
+// set changes the run record under the lock.
+func (a *activeRun) set(fn func(r *Run)) {
+	a.mu.Lock()
+	fn(a.run)
+	a.mu.Unlock()
 }
 
 // runner executes tasks, one at a time per task, and keeps the history.
@@ -158,9 +166,11 @@ func (r *runner) begin(t *Task, opts runOptions) (*activeRun, context.Context, e
 }
 
 func (r *runner) end(t *Task, ar *activeRun) {
-	ar.run.Log, ar.run.Omitted = ar.buf.Lines()
 	now := time.Now()
-	ar.run.Finished = &now
+	ar.set(func(run *Run) {
+		run.Log, run.Omitted = ar.buf.Lines()
+		run.Finished = &now
+	})
 	r.mu.Lock()
 	delete(r.active, t.ID)
 	r.mu.Unlock()
@@ -195,7 +205,9 @@ func (r *runner) RunSync(ctx context.Context, t *Task, opts runOptions) (*Run, e
 }
 
 func (r *runner) snapshot(ar *activeRun) *Run {
+	ar.mu.Lock()
 	cp := *ar.run
+	ar.mu.Unlock()
 	cp.Log, cp.Omitted = ar.buf.Lines()
 	return &cp
 }
@@ -463,14 +475,13 @@ var resyncHintRe = regexp.MustCompile(`(?i)--resync|resync required|must run --r
 
 func (r *runner) execute(ctx context.Context, t *Task, opts runOptions, ar *activeRun) {
 	p := r.p
-	run := ar.run
+	run := ar.run // only this goroutine writes it, through ar.set
 	logf := func(format string, a ...any) {
 		ar.buf.Add(time.Now().Format("15:04:05") + " " + fmt.Sprintf(format, a...))
 	}
 	fail := func(msg string) {
 		ok := false
-		run.OK = &ok
-		run.Message = msg
+		ar.set(func(x *Run) { x.OK, x.Message = &ok, msg })
 		logf("error: %s", msg)
 	}
 	st := p.currentSettings()
@@ -537,15 +548,17 @@ func (r *runner) execute(ctx context.Context, t *Task, opts runOptions, ar *acti
 		defer os.Remove(filterFile)
 	}
 	resync := t.Direction == dirBisync && (opts.Resync || !t.BisyncReady)
-	run.Resync = resync
 	workDir := filepath.Join(p.env.DataDir, "bisync")
 	_ = os.MkdirAll(workDir, 0o750)
 	args := buildArgs(t, opts, st, p.conf.Path(), workDir, filterFile, resync)
-	run.Command = "rclone " + strings.Join(args, " ")
+	ar.set(func(x *Run) { x.Resync, x.Command = resync, "rclone "+strings.Join(args, " ") })
 	logf("$ %s", run.Command)
 
 	cmd := exec.CommandContext(ctx, rclone, args...)
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	// own process group: a cancel reaches helper processes too, so the output
+	// pipes close and the readers below finish
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = 15 * time.Second
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
@@ -599,12 +612,15 @@ func (r *runner) execute(ctx context.Context, t *Task, opts runOptions, ar *acti
 	wg.Add(2)
 	go consume(stderr)
 	go consume(stdout)
-	waitErr := cmd.Wait()
+	// Read both pipes to the end before Wait: Wait closes them, and output
+	// rclone printed just before exiting (the final statistics) would be lost.
 	wg.Wait()
+	waitErr := cmd.Wait()
 
+	var stats *Stats
 	statsMu.Lock()
 	if lastStats != nil {
-		run.Stats = lastStats.toStats()
+		stats = lastStats.toStats()
 	}
 	statsMu.Unlock()
 	exit := 0
@@ -616,28 +632,29 @@ func (r *runner) execute(ctx context.Context, t *Task, opts runOptions, ar *acti
 			exit = -1
 		}
 	}
-	run.ExitCode = exit
 	ok := waitErr == nil
-	run.OK = &ok
+	ar.set(func(x *Run) { x.Stats, x.ExitCode = stats, exit })
+	var msg string
 	switch {
 	case ok:
-		run.Message = successMessage(t, run, p.locale)
+		msg = successMessage(t, run, p.locale)
 	case errors.Is(ctx.Err(), context.Canceled):
-		run.Message = p.tr("abgebrochen", "cancelled")
+		msg = p.tr("abgebrochen", "cancelled")
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		run.Message = p.tr("Zeitlimit erreicht, rclone beendet", "time limit reached, rclone stopped")
+		msg = p.tr("Zeitlimit erreicht, rclone beendet", "time limit reached, rclone stopped")
 	default:
-		run.Message = failureMessage(exit, run.Stats, waitErr, p.locale)
+		msg = failureMessage(exit, stats, waitErr, p.locale)
 	}
-	logf("%s", run.Message)
+	logf("%s", msg)
 	if t.Direction == dirBisync {
 		if ok {
 			_ = p.tasks.Patch(t.ID, func(x *Task) { x.BisyncReady = true })
 		} else if sawResync {
 			_ = p.tasks.Patch(t.ID, func(x *Task) { x.BisyncReady = false })
-			run.Message += p.tr(" – der nächste Lauf macht automatisch einen Resync", " – the next run resyncs automatically")
+			msg += p.tr(" – der nächste Lauf macht automatisch einen Resync", " – the next run resyncs automatically")
 		}
 	}
+	ar.set(func(x *Run) { x.OK, x.Message = &ok, msg })
 }
 
 func formatLogLine(l rcLog) string {
