@@ -43,7 +43,8 @@ release: web
 
 ## Build a plugin from plugins/<id> as an installable package
 ## build/simplenas-plugin-<id>_<version>_linux-<arch>.tar.gz plus .sha256
-## (docs/plugins.md §7): `make plugin-example`, `make plugin-cloud-sync`.
+## (docs/plugins.md §7): `make plugin-example`, `make plugin-cloud-sync`,
+## `make plugin-clamav`.
 ## plugin.json is generated from the manifest the binary prints, so package
 ## and program never disagree. ui/ and README.md are included when present.
 plugin-%:
@@ -59,7 +60,7 @@ plugin-%:
 	@ls -lh build/simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz && cat build/simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz.sha256
 
 ## All plugins in the repository.
-plugins: plugin-example plugin-cloud-sync
+plugins: plugin-example plugin-cloud-sync plugin-clamav
 
 ## Go unit tests, frontend type check and (once web/package.json has a "test"
 ## script) the frontend unit tests.

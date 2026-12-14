@@ -8,7 +8,9 @@ steht in [architecture.md](architecture.md), Abschnitt 7; dieses Dokument
 ist die Anleitung. Das Referenz-Plugin liegt unter
 [`plugins/example`](../plugins/example); ein vollständiges Plugin mit eigener
 Seite, eigener API, Paketinstallation über die Kern-API und selbst verwalteten
-Zeitplänen ist [`plugins/cloud-sync`](../plugins/cloud-sync).
+Zeitplänen ist [`plugins/cloud-sync`](../plugins/cloud-sync);
+[`plugins/clamav`](../plugins/clamav) zeigt Freigabe-Optionen mit
+smb.conf-Zeilen, eigene systemd-Units, Events und einen langen Install-Hook.
 
 ## 1. In fünf Minuten: ein Plugin mit dem Go-SDK
 
@@ -148,10 +150,11 @@ Regeln, die der Kern prüft (`pluginapi.ParseManifest`):
    installiert, Units geschrieben, Standard-Zeitpläne angelegt. Scheitert
    der Hook, bleibt das Plugin im Zustand `error`; der nächste Start
    versucht es erneut. Deshalb: idempotent schreiben. Der Hook darf dauern
-   (Zeitlimit 30 Minuten): Aktivieren und Aktualisieren kehren zurück,
-   sobald der Handshake steht, das Plugin zeigt bis zum Ende des Hooks den
-   Zustand `starting` mit dem Hinweis `installing`, und ein Update wird
-   währenddessen nicht zurückgerollt.
+   (Zeitlimit 30 Minuten): Aktivieren und Aktualisieren warten 15 Sekunden
+   auf den Zustand `running` und kehren danach auch dann erfolgreich zurück,
+   wenn der Hook noch läuft. Das Plugin zeigt bis zu dessen Ende den Zustand
+   `starting` mit dem Hinweis `installing`, und ein Update wird währenddessen
+   nicht zurückgerollt.
 4. **Betrieb.** Health alle 30 Sekunden (gecacht), Hooks und Jobs nach
    Bedarf. stdout/stderr landen im Log des Kerns und im Plugin-Log der
    Oberfläche. Stürzt der Prozess ab, startet der Kern ihn mit Backoff
@@ -227,7 +230,7 @@ einem Wurzelverzeichnis `<id>/`:
 
 Daneben `<paket>.sha256` (Ausgabe von `sha256sum`). Für Plugins im
 Repository macht `make plugin-<id>` beides (`make plugin-example`,
-`make plugin-cloud-sync`; `make plugins` baut alle). Grenzen: 500 MB
+`make plugin-cloud-sync`, `make plugin-clamav`; `make plugins` baut alle). Grenzen: 500 MB
 entpackt, 200 MB Download, keine absoluten Pfade, kein `..`, Symlinks nur
 innerhalb des Pakets, keine Gerätedateien.
 
