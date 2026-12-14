@@ -193,6 +193,10 @@ Tests ohne Pi: Loop-Devices (`losetup`) werden mit `SIMPLENAS_SHOW_LOOP=1` in de
 
 ---
 
+## Lizenz
+
+SimpleNAS steht unter der [MIT-Lizenz](LICENSE). Plugins sind eigene Programme, die über das dokumentierte Protokoll angebunden werden, und können jede Lizenz tragen.
+
 ## English summary
 
 SimpleNAS turns a Raspberry Pi 4/5 (Ubuntu Server 24.04 or Raspberry Pi OS Bookworm, arm64) into a small NAS with an OpenLDAP user directory, SMB/NFS shares with per-user/group permissions (Samba + POSIX ACLs), a USB drive wizard, md software RAID, remote NFS/CIFS re-sharing, a browser file manager, Docker (distribution packages) with an LDAP-managed docker group and per-project compose updates (button or schedule), an in-process scheduler with a Schedules page, and a ZimaOS-inspired web UI (German/English, HTTP+HTTPS). Plugins are separate processes installed from packages (upload, catalog or CLI) that speak a versioned HTTP/JSON protocol over Unix sockets; a Go SDK and the reference plugin live in `pkg/pluginsdk` and `plugins/example`, the authoring guide is `docs/plugins.md`. Updates come from GitHub releases or an uploaded archive and run through `install.sh --update` with a backup, migrations and automatic rollback; breaking upgrades need `--upgrade`. Install with `sudo ./install.sh` (or `make deploy HOST=pi@nas.local` from a workstation), remove with `sudo ./uninstall.sh [--purge]`. See the German sections above and `docs/architecture.md` for options, client setup and architecture.
