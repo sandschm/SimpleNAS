@@ -264,7 +264,12 @@ func (m *Manager) stopInstance(in *instance) {
 	in.setState(StateStopped, "")
 }
 
-// waitRunning blocks until the instance reports running, fails, or d passes.
+// waitRunning blocks until the instance has started, fails, or d passes.
+// A plugin whose handshake succeeded and whose install hook is at work
+// counts as started: the hook may take minutes (packages, downloads) under
+// its own time limit, and its outcome shows in the plugin's state. Treating
+// a slow hook as a failed start would roll an update back in the middle of
+// the new version's setup.
 func (m *Manager) waitRunning(in *instance, d time.Duration) error {
 	deadline := time.Now().Add(d)
 	for {
@@ -272,6 +277,10 @@ func (m *Manager) waitRunning(in *instance, d time.Duration) error {
 		switch s {
 		case StateRunning:
 			return nil
+		case StateStarting:
+			if msg == installingState {
+				return nil
+			}
 		case StateError, StateIncompatible, StateStopped:
 			return fmt.Errorf("%w: %s (%s)", ErrNotRunning, s, msg)
 		}

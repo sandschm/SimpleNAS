@@ -389,7 +389,9 @@ installieren; Pakete werden per SHA-256 verifiziert.
   Freigaben neu rendern. Dateien und Einstellungen bleiben.
 * **update**: wie install mit laufendem Plugin: stoppen, Verzeichnis
   tauschen, starten; scheitert der Handshake, wird `<id>.prev` zurückgedreht
-  und das alte Plugin gestartet.
+  und das alte Plugin gestartet. Ein Install-Hook, der nach dem Handshake
+  noch läuft (Pakete, Downloads), zählt als gestartet und löst keinen
+  Rollback aus.
 * **uninstall**: Plugin kurz starten (falls nötig) und
   `POST /v1/lifecycle/uninstall {"purge": bool}` aufrufen, stoppen,
   Paketverzeichnis, Socket, Units mit Marker `X-SimpleNAS-Plugin=<id>`

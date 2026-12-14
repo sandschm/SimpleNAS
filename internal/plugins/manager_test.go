@@ -36,6 +36,8 @@ type testPlugin struct {
 	health    pluginapi.Health
 	host      *pluginsdk.Host
 	env       pluginsdk.Env
+	// installGate, when set, holds the install hook until it is closed.
+	installGate chan struct{}
 }
 
 func (p *testPlugin) Manifest() pluginapi.Manifest { return p.manifest }
@@ -59,7 +61,15 @@ func (p *testPlugin) ApplySettings(_ context.Context, s map[string]any) error {
 func (p *testPlugin) Install(ctx context.Context, log pluginsdk.Logf) error {
 	p.mu.Lock()
 	p.installs++
+	gate := p.installGate
 	p.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	log("install hook ran")
 	if p.host != nil {
 		if _, err := p.host.InstallPackages(ctx, "hello-pkg"); err != nil {
@@ -975,6 +985,47 @@ func TestUpdateAndRollback(t *testing.T) {
 		if !strings.Contains(err.Error(), s) {
 			t.Errorf("missing problem %q in %v", s, err)
 		}
+	}
+}
+
+// A slow install hook (apt, downloads) is not a failed start: enabling
+// returns while the hook runs, and an update is not rolled back under it.
+func TestSlowInstallHook(t *testing.T) {
+	r := newRig(t)
+	r.install(testManifestFor("example", "0.1.0"))
+	gate := make(chan struct{})
+	r.plugin.mu.Lock()
+	r.plugin.installGate = gate
+	r.plugin.mu.Unlock()
+	start := time.Now()
+	if err := r.m.Enable(r.ctx, "example"); err != nil {
+		t.Fatalf("enable while the install hook runs: %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("enable waited %s for the hook", time.Since(start))
+	}
+	if v := r.view("example"); v.State != StateStarting || v.Error == nil || *v.Error != installingState {
+		t.Fatalf("while installing: %+v", v)
+	}
+	close(gate)
+	waitFor(t, "running after the hook", func() bool { return r.view("example").State == StateRunning })
+
+	// update whose hook takes long: the new version stays
+	gate2 := make(chan struct{})
+	r.plugin.mu.Lock()
+	r.plugin.installGate = gate2
+	r.plugin.mu.Unlock()
+	r.plugin.manifest = testManifestFor("example", "0.2.0")
+	if _, err := r.m.InstallFromFile(r.ctx, r.pkg(testManifestFor("example", "0.2.0")), "", "test"); err != nil {
+		t.Fatalf("update with a slow install hook: %v", err)
+	}
+	if v := r.view("example"); v.Version != "0.2.0" || v.State != StateStarting {
+		t.Fatalf("during the update's hook: %+v", v)
+	}
+	close(gate2)
+	waitFor(t, "running after the update", func() bool { return r.view("example").State == StateRunning })
+	if v := r.view("example"); v.Version != "0.2.0" || r.plugin.installs != 2 {
+		t.Fatalf("after the update: %+v installs=%d", v, r.plugin.installs)
 	}
 }
 

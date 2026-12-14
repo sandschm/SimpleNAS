@@ -147,7 +147,11 @@ Regeln, die der Kern prüft (`pluginapi.ParseManifest`):
    ruft der Kern einmal `POST /v1/lifecycle/install`. Hier werden Pakete
    installiert, Units geschrieben, Standard-Zeitpläne angelegt. Scheitert
    der Hook, bleibt das Plugin im Zustand `error`; der nächste Start
-   versucht es erneut. Deshalb: idempotent schreiben.
+   versucht es erneut. Deshalb: idempotent schreiben. Der Hook darf dauern
+   (Zeitlimit 30 Minuten): Aktivieren und Aktualisieren kehren zurück,
+   sobald der Handshake steht, das Plugin zeigt bis zum Ende des Hooks den
+   Zustand `starting` mit dem Hinweis `installing`, und ein Update wird
+   währenddessen nicht zurückgerollt.
 4. **Betrieb.** Health alle 30 Sekunden (gecacht), Hooks und Jobs nach
    Bedarf. stdout/stderr landen im Log des Kerns und im Plugin-Log der
    Oberfläche. Stürzt der Prozess ab, startet der Kern ihn mit Backoff
