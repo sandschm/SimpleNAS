@@ -6,7 +6,9 @@ anspricht. Plugins bringen Einstellungen, planbare Jobs, Freigabe-Optionen,
 eine eigene API und optional eine eigene Seite mit. Die Architektur dahinter
 steht in [architecture.md](architecture.md), Abschnitt 7; dieses Dokument
 ist die Anleitung. Das Referenz-Plugin liegt unter
-[`plugins/example`](../plugins/example).
+[`plugins/example`](../plugins/example); ein vollständiges Plugin mit eigener
+Seite, eigener API, Paketinstallation über die Kern-API und selbst verwalteten
+Zeitplänen ist [`plugins/cloud-sync`](../plugins/cloud-sync).
 
 ## 1. In fünf Minuten: ein Plugin mit dem Go-SDK
 
@@ -216,8 +218,9 @@ einem Wurzelverzeichnis `<id>/`:
 <id>/README.md, LICENSE    (optional)
 ```
 
-Daneben `<paket>.sha256` (Ausgabe von `sha256sum`). Für das
-Beispiel-Plugin macht `make plugin-example` beides. Grenzen: 500 MB
+Daneben `<paket>.sha256` (Ausgabe von `sha256sum`). Für Plugins im
+Repository macht `make plugin-<id>` beides (`make plugin-example`,
+`make plugin-cloud-sync`; `make plugins` baut alle). Grenzen: 500 MB
 entpackt, 200 MB Download, keine absoluten Pfade, kein `..`, Symlinks nur
 innerhalb des Pakets, keine Gerätedateien.
 

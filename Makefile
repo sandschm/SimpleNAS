@@ -11,7 +11,7 @@ TARBALL  = build/simplenas_$(VERSION)_linux-arm64.tar.gz
 PLUGIN_VERSION ?= 0.1.0
 PLUGIN_ARCH    ?= arm64
 
-.PHONY: all web backend release test lint deploy mock clean plugin-example
+.PHONY: all web backend release test lint deploy mock clean plugins
 
 all: release
 
@@ -41,21 +41,25 @@ release: web
 	cd build && $(SHA256) *.tar.gz > SHA256SUMS
 	@ls -lh $(TARBALL) && cat build/SHA256SUMS
 
-## Build the reference plugin as an installable package
-## build/simplenas-plugin-example_<version>_linux-<arch>.tar.gz plus .sha256
-## (docs/plugins.md §7). plugin.json is generated from the manifest the binary
-## prints, so package and program never disagree.
-plugin-example:
-	rm -rf build/plugin-example && mkdir -p build/plugin-example/example/bin build/plugin-example/native
-	go build -trimpath -ldflags "-s -w -X main.Version=$(PLUGIN_VERSION)" -o build/plugin-example/native/example ./plugins/example
-	build/plugin-example/native/example manifest > build/plugin-example/example/plugin.json
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(PLUGIN_ARCH) go build -trimpath -ldflags "-s -w -X main.Version=$(PLUGIN_VERSION)" -o build/plugin-example/example/bin/simplenas-plugin-example ./plugins/example
-	cp -R plugins/example/ui build/plugin-example/example/ui
-	install -m 0644 plugins/example/README.md build/plugin-example/example/README.md
-	COPYFILE_DISABLE=1 tar --no-xattrs -C build/plugin-example -czf build/simplenas-plugin-example_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz example
-	cd build && $(SHA256) simplenas-plugin-example_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz > simplenas-plugin-example_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz.sha256
-	rm -rf build/plugin-example
-	@ls -lh build/simplenas-plugin-example_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz && cat build/simplenas-plugin-example_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz.sha256
+## Build a plugin from plugins/<id> as an installable package
+## build/simplenas-plugin-<id>_<version>_linux-<arch>.tar.gz plus .sha256
+## (docs/plugins.md §7): `make plugin-example`, `make plugin-cloud-sync`.
+## plugin.json is generated from the manifest the binary prints, so package
+## and program never disagree. ui/ and README.md are included when present.
+plugin-%:
+	rm -rf build/plugin-$* && mkdir -p build/plugin-$*/$*/bin build/plugin-$*/native
+	go build -trimpath -ldflags "-s -w -X main.Version=$(PLUGIN_VERSION)" -o build/plugin-$*/native/$* ./plugins/$*
+	build/plugin-$*/native/$* manifest > build/plugin-$*/$*/plugin.json
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(PLUGIN_ARCH) go build -trimpath -ldflags "-s -w -X main.Version=$(PLUGIN_VERSION)" -o build/plugin-$*/$*/bin/simplenas-plugin-$* ./plugins/$*
+	@if [ -d plugins/$*/ui ]; then cp -R plugins/$*/ui build/plugin-$*/$*/ui; fi
+	@if [ -f plugins/$*/README.md ]; then install -m 0644 plugins/$*/README.md build/plugin-$*/$*/README.md; fi
+	COPYFILE_DISABLE=1 tar --no-xattrs -C build/plugin-$* -czf build/simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz $*
+	cd build && $(SHA256) simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz > simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz.sha256
+	rm -rf build/plugin-$*
+	@ls -lh build/simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz && cat build/simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz.sha256
+
+## All plugins in the repository.
+plugins: plugin-example plugin-cloud-sync
 
 ## Go unit tests, frontend type check and (once web/package.json has a "test"
 ## script) the frontend unit tests.

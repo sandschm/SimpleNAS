@@ -48,9 +48,9 @@ schreibt, steht in [plugins.md](plugins.md).
 │   │ unix:/run/simplenas/core.sock   ▼ unix:/run/simplenas/plugins/<id>.sock
 └───┼─────────────────────────────────┼────────────────────────────┘
     │                                 │  Kindprozesse, überwacht
-┌───┴─────────────┐   ┌───────────────┴───────────┐
-│ Plugin "clamav" │   │ Plugin "cloudsync" (rclone)│  …  /usr/lib/simplenas/plugins/<id>/
-└─────────────────┘   └───────────────────────────┘
+┌───┴─────────────┐   ┌───────────────┴────────────┐
+│ Plugin "clamav" │   │ Plugin "cloud-sync" (rclone)│  …  /usr/lib/simplenas/plugins/<id>/
+└─────────────────┘   └────────────────────────────┘
         │ apt, systemd, smb.conf-Fragmente, Zeitpläne, Events  (über die Kern-API)
 ┌───────▼──────────────────── Host (Ubuntu / Raspberry Pi OS) ─────┐
 │ slapd · sssd · smbd/nmbd · nfs-server · docker · systemd-Units   │
