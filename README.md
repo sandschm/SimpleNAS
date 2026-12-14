@@ -2,7 +2,7 @@
 
 Leichtgewichtiges NAS für den Raspberry Pi 4/5 mit zentraler Benutzerverwaltung (OpenLDAP), Netzwerkfreigaben (SMB/NFS) mit Zugriffsrechten, USB-Laufwerk-Wizard, Software-RAID und einer Weboberfläche im Stil von ZimaOS. Ein einzelnes Go-Binary, ein systemd-Dienst, Installations- und Deinstallations-Skript.
 
-*English summary at the end.*
+**Deutsch** · [English](README.en.md)
 
 ## Funktionen
 
@@ -14,10 +14,10 @@ Leichtgewichtiges NAS für den Raspberry Pi 4/5 mit zentraler Benutzerverwaltung
 - **USB-Wizard**: Laufwerk wählen → (optional formatieren) → einbinden → Freigabe mit Rechten anlegen. Beenden der Freigabe inklusive Unmount und Abschalten des Laufwerks.
 - **Software-RAID (md)** für USB-Laufwerke: Level 0, 1, 5, 6, 10, Hot-Spares, Fortschritt der Synchronisation, Stoppen und Bereinigen.
 - **Dateimanager** im Browser für Freigaben und das eigene Home (hoch-/herunterladen, Ordner, umbenennen, löschen, ZIP-Download von Ordnern).
-- **Docker** (`docker.io` + Compose aus den Distributionspaketen): Container-Übersicht nach Compose-Projekten, Start/Stopp/Neustart, Logs. Compose-Projekte lassen sich per Knopf und nach eigenem Zeitplan aktualisieren (`docker compose pull` und `up -d --remove-orphans` mit den Compose-Dateien aus den Container-Labels, wahlweise mit `image prune`); das Protokoll erscheint in der Oberfläche. Die Docker-Gruppe ist die LDAP-Gruppe `nas-docker`.
-- **Web-UI** per HTTP und HTTPS (eigene CA, Zertifikat-Upload), Deutsch/Englisch, hell/dunkel, Dashboard mit CPU/RAM/Temperatur/Netz/Speicher, Dienste-Verwaltung, Neustart/Herunterfahren.
+- **Docker** (`docker.io` + Compose aus den Distributionspaketen): Container-Übersicht nach Compose-Projekten, Start/Stopp/Neustart, Logs. **Compose-Dateien direkt bereitstellen**: Projektname, `compose.yaml` und optional `.env` eingeben oder hochladen; SimpleNAS prüft die Datei mit `docker compose config`, legt sie unter `/srv/compose/<name>/` ab und startet das Projekt. Solche Projekte lassen sich später bearbeiten und wieder entfernen. Alle Compose-Projekte lassen sich per Knopf und nach eigenem Zeitplan aktualisieren (`docker compose pull` und `up -d --remove-orphans` mit den Compose-Dateien aus den Container-Labels, wahlweise mit `image prune`); das Protokoll erscheint in der Oberfläche. Eine **Image-Übersicht** zeigt Größe, Alter und verwendende Container jedes Images und löscht ungenutzte einzeln oder alle auf einmal. Die Docker-Gruppe ist die LDAP-Gruppe `nas-docker`.
+- **Web-UI** per HTTP und HTTPS (eigene CA, Zertifikat-Upload), Deutsch/Englisch, hell/dunkel, Dashboard mit CPU/RAM/Temperatur/Netz/Speicher und Kacheln der Plugins (etwa dem Virenscanner), Dienste-Verwaltung, Neustart/Herunterfahren.
 - **Systemoptimierung**: Bluetooth, WLAN, ModemManager, CUPS, snapd, cloud-init, triggerhappy werden bei der Installation abgeschaltet (einzeln abwählbar).
-- **Plugins** als eigene Prozesse: unabhängig installierbar (Upload, Katalog, CLI), mit eigenen Einstellungen, planbaren Jobs, Freigabe-Optionen (smb.conf-Fragmente) und eigener Seite. Go-SDK unter `pkg/pluginsdk`, Anleitung in [docs/plugins.md](docs/plugins.md).
+- **Plugins** als eigene Prozesse: unabhängig installierbar (Upload, Katalog, CLI), mit eigenen Einstellungen, planbaren Jobs, Freigabe-Optionen (smb.conf-Fragmente), eigener Seite und eigener Kachel in der Übersicht. Go-SDK unter `pkg/pluginsdk`, Anleitung in [docs/plugins.md](docs/plugins.md).
 - **Update und Upgrade** aus der Oberfläche oder per `install.sh --update`: GitHub-Releases oder Archiv-Upload, Prüfsumme, Backup vor jedem Update, Migrationen mit Schranke für Breaking Changes, Rollback.
 - **Scheduler** im Dienst: Cron-Zeitpläne für Kern-Jobs (Update-Prüfung, Backup, Compose-Update) und Plugin-Jobs, mit Lauf-Historie. Die Seite *Zeitpläne* legt sie an (Vorgaben täglich/wöchentlich/monatlich oder eigener Cron-Ausdruck), schaltet sie, startet sie sofort und zeigt die Protokolle der Läufe (API `/api/v1/schedules`).
 
@@ -113,7 +113,7 @@ sudo simplenas plugin list
 sudo simplenas plugin uninstall example --purge
 ```
 
-Plugins laufen wie der Kern als root. Mitgeliefert ist **Cloud-Sync** ([plugins/cloud-sync](plugins/cloud-sync)): Freigaben und Ordner werden über rclone mit S3-kompatiblen Diensten, Backblaze B2, Azure Blob, WebDAV/Nextcloud, SFTP, FTP, SMB, Google Drive, OneDrive, Dropbox, pCloud, Box, MEGA, verschlüsselten Remotes und jedem weiteren rclone-Backend synchronisiert (NAS → Cloud, Cloud → NAS oder beidseitig; Spiegeln oder Kopieren; manuell, als Probelauf oder nach Zeitplan, mit Sicherheitsstopp bei leerer Quelle). Ebenfalls mitgeliefert ist **ClamAV** ([plugins/clamav](plugins/clamav)): Zugriffsschutz je Freigabe (über Sambas `vfs_virusfilter` oder, wo Samba 4.23/4.24 das Modul unbrauchbar macht, über die Kernel-Überwachung fanotify), geplante und manuelle Scans, Signatur-Updates nach Zeitplan und eine Quarantäne mit Wiederherstellen. Compose-Updates per Knopf und Zeitplan sind Teil des Kerns. Das Referenz-Plugin liegt unter [plugins/example](plugins/example); wie man ein Plugin schreibt, steht in [docs/plugins.md](docs/plugins.md).
+Plugins laufen wie der Kern als root. Mitgeliefert ist **Cloud-Sync** ([plugins/cloud-sync](plugins/cloud-sync)): Freigaben und Ordner werden über rclone mit S3-kompatiblen Diensten, Backblaze B2, Azure Blob, WebDAV/Nextcloud, SFTP, FTP, SMB, Google Drive, OneDrive, Dropbox, pCloud, Box, MEGA, verschlüsselten Remotes und jedem weiteren rclone-Backend synchronisiert (NAS → Cloud, Cloud → NAS oder beidseitig; Spiegeln oder Kopieren; manuell, als Probelauf oder nach Zeitplan, mit Sicherheitsstopp bei leerer Quelle). Ebenfalls mitgeliefert ist **ClamAV** ([plugins/clamav](plugins/clamav)): Zugriffsschutz je Freigabe (über Sambas `vfs_virusfilter` oder, wo Samba 4.23/4.24 das Modul unbrauchbar macht, über die Kernel-Überwachung fanotify), geplante und manuelle Scans, Signatur-Updates nach Zeitplan und eine Quarantäne mit Wiederherstellen; der Zustand steht auch als Kachel in der Übersicht. Compose-Updates per Knopf und Zeitplan sind Teil des Kerns. Das Referenz-Plugin liegt unter [plugins/example](plugins/example); wie man ein Plugin schreibt, steht in [docs/plugins.md](docs/plugins.md).
 
 ## Clients anbinden
 
@@ -156,7 +156,7 @@ Die ausführliche Beschreibung (Komponenten, Dateilayout, Plugin-Protokoll, Upda
 - **Versionen und Migrationen**: Semver-Tags im Binary (`simplenas version`), Migrations-Ledger `/var/lib/simplenas/schema.json`; nicht-breaking Migrationen laufen beim Start automatisch, breaking nur mit `--upgrade`.
 - **Scheduler**: Zeitpläne in `schedules.json`, Lauf-Historie unter `runs/`; Kern-Jobs `core.update-check`, `core.backup`, `core.prune-backups`, `core.compose-update`, Plugin-Jobs `plugin.<id>.<kind>`.
 
-Wichtige Pfade: `/etc/simplenas/config.yaml` (Konfiguration), `/etc/simplenas/ldap.secret` (LDAP-Admin-Passwort), `/var/lib/simplenas/` (Freigaben, Mounts, Plugins, Zeitpläne, Backups), `/usr/lib/simplenas/plugins/` (Plugin-Pakete), `/var/log/simplenas-install.log`, `journalctl -u simplenas`.
+Wichtige Pfade: `/etc/simplenas/config.yaml` (Konfiguration), `/etc/simplenas/ldap.secret` (LDAP-Admin-Passwort), `/var/lib/simplenas/` (Freigaben, Mounts, Plugins, Zeitpläne, Backups), `/usr/lib/simplenas/plugins/` (Plugin-Pakete), `/srv/compose/` (in der Oberfläche bereitgestellte Compose-Projekte, `docker.compose_dir`), `/var/log/simplenas-install.log`, `journalctl -u simplenas`.
 
 ## Entwicklung
 
@@ -168,7 +168,7 @@ make backend     # natives Binary für diese Maschine
 make release     # Pi-Binary und Release-Archiv build/simplenas_<version>_linux-arm64.tar.gz (+ SHA256SUMS)
 make plugin-example   # Beispiel-Plugin als Paket build/simplenas-plugin-example_<version>_linux-arm64.tar.gz (+ .sha256)
 make plugin-cloud-sync # Cloud-Sync-Plugin (rclone) ebenso
-make plugin-clamav    # ClamAV-Plugin ebenso; make plugins baut alle
+make plugin-clamav    # ClamAV-Plugin ebenso; make plugins baut alle (Version: Variable Version in plugins/<id>/main.go)
 make mock        # gebautes Frontend mit Mock-API unter http://localhost:8080 (Login: admin / beliebig)
 cd web && VITE_API_TARGET=http://localhost:8080 npm run dev   # Hot-Reload gegen Mock oder echten Pi
 ```
@@ -198,7 +198,3 @@ Tests ohne Pi: Loop-Devices (`losetup`) werden mit `SIMPLENAS_SHOW_LOOP=1` in de
 ## Lizenz
 
 SimpleNAS steht unter der [MIT-Lizenz](LICENSE). Plugins sind eigene Programme, die über das dokumentierte Protokoll angebunden werden, und können jede Lizenz tragen.
-
-## English summary
-
-SimpleNAS turns a Raspberry Pi 4/5 (Ubuntu Server 24.04 or Raspberry Pi OS Bookworm, arm64) into a small NAS with an OpenLDAP user directory, SMB/NFS shares with per-user/group permissions (Samba + POSIX ACLs), a USB drive wizard, md software RAID, remote NFS/CIFS re-sharing, a browser file manager, Docker (distribution packages) with an LDAP-managed docker group and per-project compose updates (button or schedule), an in-process scheduler with a Schedules page, and a ZimaOS-inspired web UI (German/English, HTTP+HTTPS). Plugins are separate processes installed from packages (upload, catalog or CLI) that speak a versioned HTTP/JSON protocol over Unix sockets; a Go SDK and the reference plugin live in `pkg/pluginsdk` and `plugins/example`, the authoring guide is `docs/plugins.md`; the bundled Cloud-Sync plugin (`plugins/cloud-sync`) mirrors or copies shares to and from S3, WebDAV/Nextcloud, Google Drive, OneDrive, Dropbox, SFTP and other rclone backends on demand or on a schedule. The bundled ClamAV plugin (`plugins/clamav`) adds on-access protection per share (Samba `vfs_virusfilter`, or kernel fanotify where Samba 4.23/4.24 breaks the module), scheduled scans, signature updates and a quarantine. Updates come from GitHub releases or an uploaded archive and run through `install.sh --update` with a backup, migrations and automatic rollback; breaking upgrades need `--upgrade`. Install with `sudo ./install.sh` (or `make deploy HOST=pi@nas.local` from a workstation), remove with `sudo ./uninstall.sh [--purge]`. See the German sections above and `docs/architecture.md` for options, client setup and architecture.

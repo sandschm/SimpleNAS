@@ -36,7 +36,7 @@ release: web
 	install -m 0755 build/simplenas-linux-arm64 $(PKG_DIR)/simplenas
 	install -m 0755 install.sh uninstall.sh $(PKG_DIR)/
 	install -m 0644 scripts/simplenas.service $(PKG_DIR)/scripts/simplenas.service
-	install -m 0644 README.md $(PKG_DIR)/README.md
+	install -m 0644 README.md README.en.md $(PKG_DIR)/
 	cp -R docs $(PKG_DIR)/docs
 	echo "$(VERSION)" > $(PKG_DIR)/VERSION
 	COPYFILE_DISABLE=1 tar --no-xattrs -C build/pkg -czf $(TARBALL) simplenas-$(VERSION)

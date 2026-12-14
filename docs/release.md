@@ -40,7 +40,7 @@ simplenas-v0.3.0/
   uninstall.sh
   scripts/simplenas.service
   VERSION                 "v0.3.0"
-  README.md
+  README.md, README.en.md
   docs/
 ```
 

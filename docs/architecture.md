@@ -121,7 +121,7 @@ Plugin-Optionen (Abschnitt 7.9).
   (optional) und `SHA256SUMS`. Das Archiv enthält ein Verzeichnis
   `simplenas-<version>/` mit `simplenas` (Binary), `install.sh`,
   `uninstall.sh`, `scripts/simplenas.service`, `VERSION`, `README.md`,
-  `docs/`. Enthält der Release-Text die Zeile `Breaking: yes`, zeigt die
+  `README.en.md`, `docs/`. Enthält der Release-Text die Zeile `Breaking: yes`, zeigt die
   Oberfläche ein Upgrade an.
 * **Plugin-Release** = Archiv `simplenas-plugin-<id>_<version>_linux-<arch>.tar.gz`
   plus `.sha256`-Datei (Abschnitt 7.3). Ein optionaler Katalog
