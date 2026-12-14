@@ -61,6 +61,18 @@ func (c *fakeClock) Advance(d time.Duration) {
 	c.waiters = keep
 }
 
+// Step sets the wall clock forward without letting time pass, like NTP
+// stepping the clock after boot: waiters keep their remaining durations
+// (timers measure elapsed time), so none of them fires.
+func (c *fakeClock) Step(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	for i := range c.waiters {
+		c.waiters[i].at = c.waiters[i].at.Add(d)
+	}
+}
+
 // hasWaiterAt reports whether a waiter with exactly this deadline exists.
 func (c *fakeClock) hasWaiterAt(at time.Time) bool {
 	c.mu.Lock()

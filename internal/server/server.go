@@ -21,6 +21,7 @@ import (
 
 	"simplenas/internal/auth"
 	"simplenas/internal/backup"
+	"simplenas/internal/bootclock"
 	"simplenas/internal/config"
 	"simplenas/internal/docker"
 	"simplenas/internal/files"
@@ -404,6 +405,14 @@ func (s *Server) Run(ctx context.Context) error {
 		return errors.New("neither http nor https enabled")
 	}
 	go s.certRenewLoop(ctx)
+	// Saves the time for the next boot (no RTC); the last save is the
+	// shutdown time, so Run waits for it before returning.
+	clockCtx, stopClock := context.WithCancel(ctx)
+	clockDone := make(chan struct{})
+	go func() {
+		defer close(clockDone)
+		bootclock.Default().Keep(clockCtx, s.log)
+	}()
 	var runErr error
 	select {
 	case <-ctx.Done():
@@ -415,6 +424,8 @@ func (s *Server) Run(ctx context.Context) error {
 		_ = srv.Shutdown(shutdownCtx)
 	}
 	s.plugins.Stop()
+	stopClock()
+	<-clockDone
 	return runErr
 }
 

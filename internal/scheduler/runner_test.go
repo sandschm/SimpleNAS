@@ -457,3 +457,38 @@ func TestLoopWakesOnChange(t *testing.T) {
 	clk.Advance(time.Minute)
 	waitFor(t, "run after re-register", func() bool { return calls.Load() == 2 })
 }
+
+// TestClockStep: after the wall clock is stepped forward (NTP after booting
+// a Pi without RTC) a due schedule fires within clockRecheck, although the
+// timer armed before the step would wait far longer.
+func TestClockStep(t *testing.T) {
+	s, clk, _ := newTestScheduler(t)
+	var calls atomic.Int32
+	s.Register(simpleKind("core.c"), func(ctx context.Context, _ json.RawMessage, _ func(string)) (string, error) {
+		calls.Add(1)
+		return "", nil
+	})
+	startLoop(t, s)
+	sc := mustCreate(t, s, Spec{Name: "daily", Kind: "core.c", Cron: "0 4 * * *"})
+	due := testStart.Add(4 * time.Hour)
+	clk.awaitWaiterAt(t, due)
+
+	// the clock jumps 30 days ahead; no time passes, no timer fires
+	step := 30 * 24 * time.Hour
+	clk.Step(step)
+	if calls.Load() != 0 {
+		t.Fatal("fired on the step itself")
+	}
+	// the next recheck sees the new time: the missed run fires once
+	clk.Advance(clockRecheck)
+	waitFor(t, "run after the clock step", func() bool { return calls.Load() == 1 })
+	want := testStart.Add(step + 4*time.Hour)
+	waitFor(t, "NextRun after the step", func() bool {
+		got, _ := s.Get(sc.ID)
+		return got.NextRun != nil && got.NextRun.Equal(want)
+	})
+	// and the loop waits for that, measured from the new time
+	clk.awaitWaiterAt(t, want)
+	clk.Advance(4*time.Hour - clockRecheck)
+	waitFor(t, "run at the next due time", func() bool { return calls.Load() == 2 })
+}

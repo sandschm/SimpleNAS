@@ -1112,6 +1112,37 @@ if [[ $DISABLE_SERVICES -eq 1 && ( $MODE == fresh || $MODE == repair ) ]]; then
   have rfkill && { [[ $KEEP_WIFI -eq 1 ]] || rfkill block wifi 2>/dev/null || true; [[ $KEEP_BT -eq 1 ]] || rfkill block bluetooth 2>/dev/null || true; }
 fi
 
+# ----------------------------------------------------------------- Wi-Fi off: netplan
+# With the on-board Wi-Fi switched off (dtoverlay=disable-wifi) its interface
+# never appears. A Wi-Fi network in netplan (Raspberry Pi Imager, cloud-init)
+# still generates netplan-wpa-<if>.service, which waits 90 s for the missing
+# interface before network.target, so every boot (and the web UI) is late by
+# 90 s. Mask those units for interfaces that are gone or on-board (SDIO); the
+# netplan file with its credentials stays untouched. Runs in every mode, so
+# that an update fixes installations made before; uninstall.sh
+# --restore-services unmasks them.
+mask_netplan_wifi() {
+  local f u ifn sub list="$CONF_DIR/masked-units"
+  for f in /run/systemd/generator.late/netplan-wpa-*.service /run/systemd/generator/netplan-wpa-*.service; do
+    [[ -e "$f" ]] || continue
+    u="${f##*/}"; ifn="${u#netplan-wpa-}"; ifn="${ifn%.service}"
+    if [[ -e "/sys/class/net/$ifn" ]]; then
+      sub="$(readlink -f "/sys/class/net/$ifn/device/subsystem" 2>/dev/null)"
+      [[ "${sub##*/}" == sdio ]] || continue   # a USB adapter stays usable
+    fi
+    [[ "$(systemctl is-enabled "$u" 2>/dev/null)" == masked ]] && continue
+    systemctl mask "$u" >>"$LOG" 2>&1 || { warn "could not mask $u"; continue; }
+    touch "$list"; grep -qx "$u" "$list" || echo "$u" >>"$list"
+    info "masked $u: Wi-Fi interface $ifn is switched off and would delay every boot by 90 s"
+  done
+}
+for c in /boot/firmware/config.txt /boot/config.txt; do
+  if [[ -f "$c" ]] && grep -q '^# SimpleNAS: Wi-Fi disabled' "$c" && grep -q '^dtoverlay=disable-wifi$' "$c"; then
+    mask_netplan_wifi
+    break
+  fi
+done
+
 # ----------------------------------------------------------------- done
 if [[ $MODE != fresh ]]; then
   echo

@@ -221,6 +221,9 @@ if [[ $RESTORE -eq 1 && -f $CONF_DIR/disabled-services ]]; then
   step "Re-enabling services"
   while read -r u; do [[ -n "$u" ]] && unit_exists "$u.service" && systemctl enable --now "$u.service" 2>/dev/null && echo "    enabled $u" || true; done <"$CONF_DIR/disabled-services"
   rm -f /etc/cloud/cloud-init.disabled
+  if [[ -f $CONF_DIR/masked-units ]]; then
+    while read -r u; do [[ -n "$u" ]] && systemctl unmask "$u" 2>/dev/null && echo "    unmasked $u" || true; done <"$CONF_DIR/masked-units"
+  fi
   for c in /boot/firmware/config.txt /boot/config.txt; do
     [[ -f "$c" ]] && sed -i '/# SimpleNAS: Wi-Fi disabled/d; /# SimpleNAS: Bluetooth disabled/d; /^dtoverlay=disable-wifi$/d; /^dtoverlay=disable-bt$/d' "$c"
   done

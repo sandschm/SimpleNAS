@@ -65,10 +65,18 @@ func appendCapped(log []string, dropped int, line string) ([]string, int) {
 	return append(log, line), dropped
 }
 
+// clockRecheck bounds how long the loop trusts a timer. Timers measure
+// elapsed time, NextRun is wall-clock time: when the clock is stepped (NTP
+// after booting a board without a battery-backed clock, often weeks or
+// months), a timer armed before the step fires at the wrong moment or not
+// for weeks. Re-evaluating against the wall clock this often keeps runs on
+// time after any step.
+const clockRecheck = 30 * time.Second
+
 // Start runs the loop until ctx is done: it fires due schedules, waits for
-// the earliest NextRun (or a change) and repeats. Missed runs are not
-// caught up. After ctx is cancelled it waits briefly for in-flight runs,
-// which receive the cancellation through their context.
+// the earliest NextRun (or a change, or clockRecheck) and repeats. Missed
+// runs are not caught up. After ctx is cancelled it waits briefly for
+// in-flight runs, which receive the cancellation through their context.
 func (s *Scheduler) Start(ctx context.Context) {
 	s.log.Info("scheduler: started")
 	for {
@@ -81,6 +89,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 			return
 		case <-s.wake:
 		case <-timer:
+		case <-s.clock.After(clockRecheck):
 		}
 	}
 }

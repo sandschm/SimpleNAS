@@ -297,7 +297,18 @@ neu schreiben, `systemctl start simplenas`, Status `rolled_back`.
   created, updated, last_run {started, finished, ok, message}, next_run}`.
   `cron` ist ein Standard-Fünf-Felder-Ausdruck oder `@hourly|@daily|@weekly|@monthly`
   (Parser: `robfig/cron/v3`, lokale Zeitzone des Hosts). Verpasste Läufe
-  während eines Neustarts werden nicht nachgeholt.
+  während eines Neustarts werden nicht nachgeholt; ein einziger verpasster
+  Termin läuft beim nächsten Durchgang einmal. Die Schleife wartet auf den
+  nächsten Termin, prüft aber spätestens alle 30 Sekunden gegen die
+  Wanduhr: Timer messen verstrichene Zeit, und nach dem Booten eines Pi
+  ohne gepufferte Uhr springt die Wanduhr, sobald NTP antwortet.
+* **Boot-Uhr** (`internal/bootclock`): Der Dienst setzt beim Start, alle
+  15 Minuten und beim Beenden die Änderungszeit von
+  `/var/lib/systemd/timesync/clock`. systemd stellt die Uhr beim Booten auf
+  den neuesten Wert aus Build-Zeit, `/usr/lib/clock-epoch` und dieser Datei;
+  der Pi startet so mit der Zeit, zu der er zuletzt lief, statt Monate
+  zurück. Ist `systemd-timesyncd` installiert, pflegt der die Datei selbst
+  und SimpleNAS lässt sie in Ruhe; der Zeitstempel wird nie zurückgesetzt.
 * **Runner**: ein Lauf je Zeitplan gleichzeitig (ein zweiter Trigger wird
   als `skipped` protokolliert); Handler bekommen `ctx` mit Timeout und
   eine `log(line)`-Funktion; Ergebnis `{ok, message, log}`.
