@@ -199,8 +199,11 @@ Lauf-Historie. Lange Läufe schreiben Fortschritt am besten per `log`.
   Oberfläche (gleicher Origin, Sitzungscookie gilt). Die Seite spricht mit
   `/api/v1/plugins/<id>/api/…`; der Kern prüft die Sitzung, entfernt
   Cookies und setzt `X-SimpleNAS-User`, `X-SimpleNAS-Admin`,
-  `X-SimpleNAS-Groups`. Inline-Skripte sind in Plugin-Seiten erlaubt,
-  externe Quellen nicht (CSP `default-src 'self'`).
+  `X-SimpleNAS-Groups`. Schreibende Aufrufe (alles außer `GET`) brauchen
+  wie die ganze API den Header `X-CSRF-Token`; das Token holt die Seite mit
+  `GET /api/v1/auth/me` (Feld `csrf`), siehe `plugins/cloud-sync/ui/app.js`.
+  Inline-Skripte sind in Plugin-Seiten erlaubt, externe Quellen nicht
+  (CSP `default-src 'self'`).
 * Die Seite erbt kein Design: `color-scheme: light dark` und transparenter
   Hintergrund fügen sich am besten ein (siehe Beispiel).
 * Ohne eigene Seite reicht `ui.mode: generic`; das Formular entsteht aus

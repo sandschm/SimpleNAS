@@ -44,6 +44,7 @@ pre { font-family: var(--mono); font-size: 0.78rem; background: var(--surface-3)
 .xs { font-size: 0.78rem; }
 .bold { font-weight: 600; }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nowrap { white-space: nowrap; }
 .flex { display: flex; align-items: center; gap: 0.5rem; }
 .between { justify-content: space-between; }
 .wrap { flex-wrap: wrap; }
@@ -88,7 +89,8 @@ textarea.prose { font-family: var(--font); font-size: inherit; }
 .check { display: flex; align-items: center; gap: 0.55rem; cursor: pointer; font-size: 0.92rem; }
 .check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .inline { display: flex; gap: 0.5rem; align-items: stretch; }
-.inline > *:first-child { flex: 1; }
+.inline > *:first-child { flex: 1 1 60%; min-width: 0; }
+.inline > *:not(:first-child) { width: auto; flex: 0 1 40%; min-width: 0; }
 
 table.tbl { width: 100%; border-collapse: collapse; }
 .tbl th { text-align: left; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--border); }

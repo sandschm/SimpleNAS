@@ -101,15 +101,36 @@
   class ApiError extends Error {
     constructor(status, code, message, field) { super(message); this.status = status; this.code = code; this.field = field }
   }
-  async function api(method, path, body) {
+  // The core protects writes with a CSRF token tied to the session; the SPA
+  // got it at login, this page asks /api/v1/auth/me for it.
+  let csrf = ''
+  async function loadCsrf() {
+    try {
+      const res = await fetch('/api/v1/auth/me', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+      if (res.ok) csrf = ((await res.json()) || {}).csrf || ''
+    } catch { /* keep the old token */ }
+    return csrf
+  }
+  async function api(method, path, body, retried = false) {
     const headers = { Accept: 'application/json' }
     if (body !== undefined) headers['Content-Type'] = 'application/json'
+    if (method !== 'GET') {
+      if (!csrf) await loadCsrf()
+      headers['X-CSRF-Token'] = csrf
+    }
     const res = await fetch(API + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' })
     if (res.status === 204) return null
     const text = await res.text()
     let data = null
     try { data = text ? JSON.parse(text) : null } catch { data = { error: text } }
-    if (!res.ok) throw new ApiError(res.status, (data && data.code) || 'error', (data && data.error) || res.statusText, data && data.field)
+    if (!res.ok) {
+      if (res.status === 403 && data && data.code === 'csrf' && !retried) {
+        csrf = ''
+        await loadCsrf()
+        return api(method, path, body, true)
+      }
+      throw new ApiError(res.status, (data && data.code) || 'error', (data && data.error) || res.statusText, data && data.field)
+    }
     return data
   }
   function errText(e) {
@@ -205,7 +226,10 @@
   // ---------------------------------------------------------------- render
   function renderApp() {
     const app = document.getElementById('app')
+    // keep the horizontal scroll of the tables across re-renders (polling)
+    const scrolls = [...app.querySelectorAll('.card.pad-0')].map((c) => c.scrollLeft)
     app.replaceChildren()
+    queueMicrotask(() => app.querySelectorAll('.card.pad-0').forEach((c, i) => { if (scrolls[i]) c.scrollLeft = scrolls[i] }))
     if (!state.loaded) { app.append(h('div', { class: 'small muted' }, t('loading'))); return }
     if (state.error && !state.status) { app.append(h('div', { class: 'alert danger' }, icon('alert'), h('span', null, state.error))); return }
     const st = state.status || {}
@@ -286,7 +310,7 @@
       tbody.append(h('tr', null,
         h('td', { style: 'max-width: 340px' }, h('div', { class: 'bold' }, task.name), dirBadge(task)),
         h('td', null, h('span', { class: 'badge' }, t('dir.' + task.direction)), task.direction !== 'bisync' ? h('div', { class: 'xs muted mt-1' }, t('mode.' + task.mode)) : null),
-        h('td', { class: 'small' }, h('div', null, scheduleLabel(task)), task.cron ? h('div', { class: 'xs muted mono' }, task.cron, task.enabled ? '' : ' · ' + t('preset.none')) : null),
+        h('td', { class: 'small' }, h('div', null, scheduleLabel(task)), task.cron ? h('div', { class: 'xs muted mono nowrap' }, task.cron, task.enabled ? '' : ' · ' + t('preset.none')) : null),
         h('td', null, last || task.running
           ? [h('span', { class: 'badge ' + stateClass(s) }, s === 'running' ? h('span', { class: 'spinner' }) : null, t('state.' + s)),
             last ? h('div', { class: 'xs muted mt-1' }, fmtDate(last.started), last.dry_run ? ' · ' + t('dryRunTag') : '') : null,
@@ -462,7 +486,7 @@
     form.append(h('div', { class: 'form-grid' },
       field(t('remoteName'), nameInput, editing ? '' : t('remoteNameHint'), 'name', true),
       field(t('remoteType'), typeSelect, editing ? t('typeFixed') : '', 'type', true)), fieldsBox)
-    const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, t('save'))
+    const saveBtn = h('button', { class: 'btn primary', type: 'button', onClick: () => form.requestSubmit() }, t('save'))
     form.addEventListener('submit', async (e) => {
       e.preventDefault()
       showErrors(form, {})
@@ -539,7 +563,7 @@
       h('div', { class: 'form-grid mt-2' }, field(t('schedule'), preset, '', 'preset'), field(t('cron'), cron, t('cronHint'), 'cron')),
       schedBox)
     updatePreset()
-    const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, t('save'))
+    const saveBtn = h('button', { class: 'btn primary', type: 'button', onClick: () => form.requestSubmit() }, t('save'))
     form.addEventListener('submit', async (e) => {
       e.preventDefault()
       showErrors(form, {})
@@ -622,5 +646,5 @@
     root.replaceChildren(h('div', { class: 'drawer-backdrop', onMousedown: closeDrawer }), h('aside', { class: 'drawer', role: 'dialog', 'aria-modal': 'true' }, head, body))
   }
 
-  load()
+  loadCsrf().finally(load)
 })()

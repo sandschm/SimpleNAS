@@ -316,8 +316,9 @@ func opt(value, de, en string) pluginapi.Option {
 	return pluginapi.Option{Value: value, Label: txt(de, en)}
 }
 
-var tokenField = remoteField{Key: "token", Type: "text", Required: true, Secret: true, Label: txt("OAuth-Token (JSON)", "OAuth token (JSON)"),
-	Help: txt("Auf einem Rechner mit Browser rclone installieren und `rclone authorize \"<typ>\"` ausführen; das ausgegebene JSON ({\"access_token\":…}) hier einfügen.", "Install rclone on a computer with a browser, run `rclone authorize \"<type>\"` and paste the printed JSON ({\"access_token\":…}) here.")}
+// tokenField has no help text of its own: the page shows the exact
+// `rclone authorize "<type>"` command for OAuth types above the form.
+var tokenField = remoteField{Key: "token", Type: "text", Required: true, Secret: true, Label: txt("OAuth-Token (JSON)", "OAuth token (JSON)"), Placeholder: `{"access_token": "...", "token_type": "Bearer", "refresh_token": "...", "expiry": "..."}`}
 var clientIDField = remoteField{Key: "client_id", Type: "string", Label: txt("Eigene Client-ID (optional)", "Own client ID (optional)"),
 	Help: txt("Nur nötig, wenn das Token mit einer eigenen OAuth-App erzeugt wurde.", "Only needed when the token was created with your own OAuth app.")}
 var clientSecretField = remoteField{Key: "client_secret", Type: "password", Secret: true, Label: txt("Eigenes Client-Secret (optional)", "Own client secret (optional)")}
