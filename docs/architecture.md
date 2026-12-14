@@ -326,6 +326,41 @@ neu schreiben, `systemctl start simplenas`, Status `rolled_back`.
   antwortet `{ok, log}`; ein gescheiterter Compose-Schritt antwortet 500
   `compose_failed` mit dem bis dahin gesammelten `log`, dazu `not_found`,
   `not_updatable` (400) und `running` (409).
+* **Compose-Projekte bereitstellen** (`internal/docker/deploy.go`): Projekte
+  aus der Oberfläche liegen unter `docker.compose_dir` (Standard
+  `/srv/compose`, `config.yaml`) als `<dir>/<name>/compose.yaml` und
+  optional `.env` (0600, nur root). Namen nach der Compose-Regel
+  `^[a-z0-9][a-z0-9_-]{0,62}$`; Datei höchstens 512 KiB, `.env` 128 KiB,
+  Zeilenenden werden vereinheitlicht. Ablauf: neue Dateien als
+  `.compose.yaml.new`/`.env.new` schreiben, `docker compose … config
+  --quiet` prüfen (abgelehnt → nichts gespeichert, 400 `invalid_compose`
+  mit `log`), umbenennen, `up -d --remove-orphans` (20 Minuten Zeitlimit,
+  gleiche Sperre wie Updates). Scheitert der Start eines **neuen** Projekts,
+  nimmt der Kern es mit `down` zurück und löscht die Dateien, der Name ist
+  wieder frei; ein **geändertes** Projekt behält die neuen Dateien zum
+  Korrigieren. Ein Projekt gilt als *verwaltet* (`managed: true` in
+  `GET /api/v1/docker/containers`), wenn seine einzige Config-Datei
+  `<dir>/<name>/compose.yaml` ist (kein Symlink); verwaltete Projekte ohne
+  Container erscheinen trotzdem in der Liste. Ein laufendes Projekt gleichen
+  Namens aus einer anderen Datei wird nie übernommen (409 `exists`), und
+  nur verwaltete Projekte lassen sich lesen, ändern und entfernen (sonst 400
+  `not_managed`). API (admin): `POST /api/v1/docker/projects`
+  `{name, compose, env}`, `GET|PUT /api/v1/docker/projects/{name}/compose`
+  (`{compose, env}`), `DELETE /api/v1/docker/projects/{name}?volumes=1&files=1`
+  (`down --remove-orphans [--volumes]`, mit `files` werden `compose.yaml`
+  und `.env` gelöscht und das Verzeichnis nur, wenn es leer ist; Daten
+  daneben bleiben). Antworten `{ok, log}`; Compose-Fehler 500
+  `compose_failed` mit `log`.
+* **Images** (`internal/docker/images.go`): `GET /api/v1/docker/images`
+  liefert `{images:[{id, short_id, tags, repos, size, created, in_use,
+  containers}], total_size, unused:{count,size}}`. *In Benutzung* heißt:
+  ein Container, auch ein gestoppter, verweist per Image-ID oder über den
+  Namen, mit dem er angelegt wurde, darauf. `DELETE
+  /api/v1/docker/images/{id}` löscht ein ungenutztes Image Name für Name,
+  dann per ID, nie mit `force` (409 `in_use`, 404 `not_found`); `POST
+  /api/v1/docker/images/prune` entspricht `docker image prune -a`
+  (`dangling=false`) und antwortet `{removed, reclaimed}`. Die
+  Image-Zahl in `GET /api/v1/docker/info` ist die Länge dieser Liste.
 * Go-API (vereinfacht):
 
   ```go
@@ -455,7 +490,7 @@ optional `sha256`).
     "commands": ["systemctl"]           // müssen im PATH sein
   },
   "nav": {"label": {"de": "Virenscanner", "en": "Antivirus"}, "icon": "shield"},
-  "ui": {"mode": "generic", "entry": "ui/index.html"},     // none | generic | iframe
+  "ui": {"mode": "generic", "entry": "ui/index.html", "dashboard": false},  // mode: none | generic | iframe; dashboard: Kachel in der Übersicht (7.6)
   "settings": [
     {"key": "quarantine_dir", "type": "path", "label": {"de": "Quarantäne", "en": "Quarantine"},
      "default": "/srv/quarantine", "required": true, "help": {"de": "…", "en": "…"}},
@@ -491,6 +526,7 @@ Fehler als `{"error": "…", "code": "…"}`. Zeitlimits des Kerns: Handshake
 |------------------|-------|
 | `GET /v1/manifest` | Manifest; `id`, `version`, `protocol` müssen zum Paket passen. |
 | `GET /v1/health` | `{"status":"ok|degraded|error","message":"…","details":{…}}`. |
+| `GET /v1/dashboard` | Nur bei `"ui": {"dashboard": true}`: Kachel für die Übersicht, `{"status":"ok|degraded|error","message":{…},"items":[{"label","value","detail","status":"ok|warn|error","icon"}]}` (Texte als `{"de","en"}`, höchstens 8 Werte, `icon` aus der Symbolliste). Zeitlimit 5 s; ohne Antwort fehlt die Kachel. |
 | `PUT /v1/settings` | Kern pusht die vollständigen Einstellungen (nach Handshake und bei jeder Änderung). Antwort `204` oder `400 {"error","field"}` (dann speichert der Kern nicht). |
 | `POST /v1/lifecycle/install` | Einmalige Einrichtung auf dem Host (Pakete über die Kern-API, Units, Konfigdateien). Idempotent. Antwort `{"ok":true,"log":"…"}`. |
 | `POST /v1/lifecycle/uninstall` | `{"purge": bool}`; räumt auf, was `install` angelegt hat. |
@@ -532,6 +568,7 @@ Zeitpläne und Pakete.
 | Methode und Pfad | Zweck |
 |------------------|-------|
 | `GET /api/v1/plugins` | Liste: `id, name, version, description, enabled, state (installed|starting|running|stopped|restarting|error|incompatible), health, nav, ui, has_settings, share_options, jobs, requirements {ok, problems[]}, update_available`. |
+| `GET /api/v1/plugins/dashboard` | `{"tiles":[{plugin, name, nav, status, message, items}]}` der laufenden Plugins mit `ui.dashboard`, parallel abgefragt (Nicht-Administratoren nur Plugins mit `ui.users`). |
 | `GET /api/v1/plugins/catalog` | Katalog mit Installationsstand. |
 | `POST /api/v1/plugins/install` · `POST /api/v1/plugins/upload` | Installation (7.4). Antwort `202 {"task":"…"}`; Fortschritt über `GET /api/v1/plugins/tasks/{id}`. |
 | `POST /api/v1/plugins/{id}/enable` · `/disable` · `/restart` | Lebenszyklus. |
@@ -614,7 +651,22 @@ simplenas schedule list | run ID
   *Zeitplan* (legt den Zeitplan `core.compose-update` des Projekts an,
   ändert oder löscht ihn; zeigt nächsten Lauf und letztes Ergebnis). Die
   Compose-Dateien des Projekts stehen unter dem Projektnamen; Projekte ohne
-  Compose-Datei in den Labels sind nicht aktualisierbar.
+  Compose-Datei in den Labels sind nicht aktualisierbar. *Compose-Datei
+  bereitstellen* öffnet einen Dialog mit Projektname, `compose.yaml` und
+  `.env` (je als Text oder aus einer Datei geladen); lehnt Compose die
+  Datei ab, bleibt der Dialog offen und zeigt das Protokoll. Verwaltete
+  Projekte haben zusätzlich *Bearbeiten* und *Entfernen* (Optionen Dateien
+  und Volumes löschen), gestoppte verwaltete Projekte *Starten*. Die Kachel
+  *Images* öffnet die Image-Übersicht (Größe, Alter, verwendende
+  Container, ungenutzte zuerst) mit Löschen je Image und *Alle ungenutzten
+  löschen*.
+* **Übersicht**: unter den Kacheln für Speicher und Dienste je eine große
+  Kachel pro Plugin mit `ui.dashboard` (`GET /api/v1/plugins/dashboard`,
+  alle 15 Sekunden), Werte in einer Reihe, Link zur Plugin-Seite.
+* **Plugin-Seiten** (iframe) werden in voller Höhe ihres Inhalts
+  eingebettet; der sichtbare Ausschnitt geht als CSS-Variablen
+  `--sn-viewport-top`/`--sn-viewport-height` an die Seite
+  (`web/src/views/PluginView.vue`, docs/plugins.md §6).
 
 ## 10. Teststrategie
 
@@ -625,7 +677,9 @@ simplenas schedule list | run ID
   Entpacken mit Angriffsfällen, Statusdatei, Aufrufargumente des
   Launchers), `scheduler` (Cron, Fake-Clock, Überlappung, Timeout,
   Persistenz, Historie), `docker` (Label-Parsing, Compose-Argumente,
-  Update-Schritte mit Fake-Runner, Sperre je Projekt), `plugins` (Manifest-Validierung, Paketprüfung,
+  Update-Schritte mit Fake-Runner, Sperre je Projekt, Bereitstellen und
+  Entfernen in einem temporären Compose-Verzeichnis, Images gegen eine
+  Fake-Engine auf einem Unix-Socket), `plugins` (Manifest-Validierung, Paketprüfung,
   Einstellungen inkl. Geheimnisse, Lebenszyklus mit In-Prozess-Plugin über
   das SDK auf einem temporären Socket, Proxy, Hooks, Kern-API mit
   Fake-apt/-systemctl, Fragment-Filter), `pluginsdk` (Protokoll-Routen,

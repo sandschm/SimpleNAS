@@ -58,9 +58,39 @@ const containers = [
   { id: 'cde345fab678', name: 'portainer', image: 'portainer/portainer-ce', state: 'running', status: 'Up 5 days', created: 1733000000, ports: ['9443->9443/tcp'] },
 ]
 const projects = [
-  { name: 'media', containers: containers.slice(0, 2), running: 1, config_files: ['/srv/compose/media/compose.yaml'], working_dir: '/srv/compose/media', updatable: true },
-  { name: '', containers: [containers[2]], running: 1, config_files: [], updatable: false },
+  { name: 'media', containers: containers.slice(0, 2), running: 1, config_files: ['/srv/compose/media/compose.yaml'], working_dir: '/srv/compose/media', updatable: true, managed: true },
+  { name: '', containers: [containers[2]], running: 1, config_files: [], updatable: false, managed: false },
 ]
+// compose files of the projects deployed from the UI
+const composeFiles = { media: { compose: 'services:\n  jellyfin:\n    image: jellyfin/jellyfin:latest\n    ports:\n      - "8096:8096"\n  db:\n    image: postgres:16\n', env: 'TZ=Europe/Berlin\n' } }
+const sha = (c) => 'sha256:' + c.repeat(64)
+let dockerImages = [
+  { id: sha('a'), short_id: 'a'.repeat(12), tags: ['jellyfin/jellyfin:latest'], repos: [], size: 1.1e9, created: 1733000000, in_use: true, containers: ['jellyfin'] },
+  { id: sha('b'), short_id: 'b'.repeat(12), tags: ['postgres:16'], repos: [], size: 4.3e8, created: 1731000000, in_use: true, containers: ['media-db-1'] },
+  { id: sha('c'), short_id: 'c'.repeat(12), tags: ['portainer/portainer-ce:latest'], repos: [], size: 2.9e8, created: 1730000000, in_use: true, containers: ['portainer'] },
+  { id: sha('d'), short_id: 'd'.repeat(12), tags: ['nginx:1.27', 'nginx:latest'], repos: [], size: 1.9e8, created: 1729000000, in_use: false, containers: [] },
+  { id: sha('e'), short_id: 'e'.repeat(12), tags: [], repos: ['jellyfin/jellyfin'], size: 1.05e9, created: 1725000000, in_use: false, containers: [] },
+  { id: sha('f'), short_id: 'f'.repeat(12), tags: [], repos: [], size: 6.1e7, created: 1720000000, in_use: false, containers: [] },
+]
+const imagesAnswer = () => {
+  const list = [...dockerImages].sort((a, b) => Number(a.in_use) - Number(b.in_use))
+  const unused = list.filter((i) => !i.in_use)
+  return { available: true, images: list, total_size: list.reduce((n, i) => n + i.size, 0), unused: { count: unused.length, size: unused.reduce((n, i) => n + i.size, 0) } }
+}
+const projectOrFail = (name) => { const pr = projects.find((x) => x.name && x.name === name && x.managed); if (!pr) throw [400, { error: `compose project was not deployed from SimpleNAS: "${name}"`, code: 'not_managed' }]; return pr }
+function deployMock(name, b, create) {
+  const dir = `/srv/compose/${name}`
+  if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(name || '')) throw [400, { error: `invalid project name: "${name}"`, code: 'invalid_name' }]
+  if (!String(b.compose || '').trim()) throw [400, { error: 'invalid compose file: the file is empty', code: 'invalid_compose' }]
+  if (create && projects.find((x) => x.name === name)) throw [409, { error: `compose project already exists: "${name}"`, code: 'exists' }]
+  const check = `$ docker compose -p ${name} -f ${dir}/.compose.yaml.new --project-directory ${dir} --env-file ${dir}/.env.new config --quiet`
+  if (!/^services:/m.test(b.compose)) throw [400, { error: 'docker compose rejected the file', code: 'invalid_compose', log: [check, 'validating compose.yaml: (root) Additional property servces is not allowed', 'error: exit status 15'].join('\n') }]
+  composeFiles[name] = { compose: b.compose, env: b.env || '' }
+  let pr = projects.find((x) => x.name === name)
+  if (!pr) { pr = { name, containers: [], running: 0, config_files: [`${dir}/compose.yaml`], working_dir: dir, updatable: true, managed: true }; projects.unshift(pr) }
+  if (!pr.containers.length) { pr.containers = [{ id: Math.random().toString(16).slice(2, 14), name: `${name}-app-1`, image: 'nginx:latest', state: 'running', status: 'Up 2 seconds', created: Date.now() / 1000, ports: ['8080->80/tcp'], project: name, service: 'app' }]; pr.running = 1; pr.updatable = true }
+  return { ok: true, name, log: [check, `$ docker compose -p ${name} -f ${dir}/compose.yaml --project-directory ${dir} up -d --remove-orphans`, ` Network ${name}_default Created`, ` Container ${name}-app-1 Started`].join('\n') }
+}
 
 // ---------------------------------------------------------------------------------------------- plugins
 const L = (de, en) => ({ de, en })
@@ -278,7 +308,19 @@ const routes = {
   'GET /storage/devices': () => devices, 'GET /storage/mounts': () => mounts, 'GET /storage/raid': () => arrays,
   'GET /storage/filesystems': () => ({ filesystems: ['ext4', 'xfs', 'btrfs', 'zfs', 'ntfs', 'exfat', 'vfat'].map((t) => ({ type: t, available: t !== 'zfs', posix_acl: ['ext4', 'xfs', 'btrfs', 'zfs'].includes(t), note: t === 'zfs' ? 'kernel module required' : '' })), zfs: false, mdadm: true, mount_base: '/media/simplenas' }),
   'GET /storage/browse': (_, q) => { const p = q.get('path') || '/media/simplenas'; return { path: p, parent: path.posix.dirname(p), dirs: p === '/' ? [{ name: 'media', path: '/media' }, { name: 'srv', path: '/srv' }] : p.startsWith('/srv') ? [{ name: 'quarantine', path: '/srv/quarantine' }, { name: 'homes', path: '/srv/homes' }] : [{ name: 'data', path: '/media/simplenas/data' }, { name: 'stick', path: '/media/simplenas/stick' }] } },
-  'GET /docker/info': () => ({ available: true, info: { version: '26.1.3', api_version: '1.45', containers: 3, containers_running: 2, images: 12, compose_version: '2.27.1' } }),
+  'GET /docker/info': () => ({ available: true, compose_dir: '/srv/compose', info: { version: '26.1.3', api_version: '1.45', containers: 3, containers_running: 2, images: dockerImages.length, compose_version: '2.27.1' } }),
+  'GET /docker/images': () => imagesAnswer(),
+  'POST /docker/images/prune': () => { const gone = dockerImages.filter((i) => !i.in_use); dockerImages = dockerImages.filter((i) => i.in_use); return { ok: true, removed: gone.length, reclaimed: gone.reduce((n, i) => n + i.size, 0) } },
+  'POST /docker/projects': (b) => deployMock(b.name, b, true),
+  'GET /plugins/dashboard': () => ({ tiles: pluginList.some((x) => x.id === 'clamav' && x.state === 'running') ? [{
+    plugin: 'clamav', name: 'ClamAV', nav: { label: L('Virenschutz', 'Antivirus'), icon: 'shield-check' }, status: 'ok', items: [
+      { label: L('Scanner', 'Scanner'), value: L('läuft', 'running'), detail: { en: 'ClamAV 1.5.5' }, status: 'ok', icon: 'shield-check' },
+      { label: L('Signaturen', 'Signatures'), value: { en: '28211' }, detail: L('vor 2 Std.', '2 h ago'), status: 'ok', icon: 'database' },
+      { label: L('Freigaben mit Zugriffsschutz', 'Shares protected on access'), value: { en: '2 / 3' }, detail: L('über den Kernel (fanotify)', 'through the kernel (fanotify)'), status: 'ok', icon: 'lock' },
+      { label: L('Funde in 24 h', 'Detections in 24 h'), value: { en: '1' }, status: 'warn', icon: 'bug' },
+      { label: L('In Quarantäne', 'In quarantine'), value: { en: '1' }, detail: L('Datei(en)', 'file(s)'), status: 'warn', icon: 'archive' },
+    ],
+  }] : [] }),
   'GET /docker/containers': () => ({ available: true, containers, projects }),
   'GET /jobs': () => ({ kinds: jobKinds }),
   'GET /schedules': () => ({ schedules: scheduleList }),
@@ -338,6 +380,24 @@ const dyn = [
     if (p.name === 'fail') throw [500, { error: 'docker compose pull failed: exit status 1', code: 'compose_failed', log: composeLog(p.name, false).slice(0, 2).concat(['Error response from daemon: manifest unknown', 'error: exit status 1']).join('\n') }]
     const log = composeLog(pr.name, true).concat(b.prune ? ['$ docker image prune -f', 'Total reclaimed space: 212.4MB'] : []).join('\n')
     return { ok: true, log }
+  }],
+  ['DELETE', /^\/docker\/images\/(?<id>[^/]+)$/, (_b, _q, p) => {
+    const id = decodeURIComponent(p.id)
+    const img = dockerImages.find((i) => i.id === id)
+    if (!img) throw [404, { error: `image not found: "${id}"`, code: 'not_found' }]
+    if (img.in_use) throw [409, { error: `image is in use by ${img.containers.join(', ')}`, code: 'in_use' }]
+    dockerImages = dockerImages.filter((i) => i !== img)
+    return { ok: true }
+  }],
+  ['GET', /^\/docker\/projects\/(?<name>[^/]+)\/compose$/, (_b, _q, p) => { const pr = projectOrFail(p.name); return { name: pr.name, dir: pr.working_dir, file: pr.config_files[0], ...composeFiles[pr.name] } }],
+  ['PUT', /^\/docker\/projects\/(?<name>[^/]+)\/compose$/, (b, _q, p) => { projectOrFail(p.name); return deployMock(p.name, b, false) }],
+  ['DELETE', /^\/docker\/projects\/(?<name>[^/]+)$/, (_b, q, p) => {
+    const pr = projectOrFail(p.name)
+    const dir = pr.working_dir
+    const log = [`$ docker compose -p ${pr.name} -f ${dir}/compose.yaml --project-directory ${dir} down --remove-orphans${q.get('volumes') === '1' ? ' --volumes' : ''}`, ...pr.containers.map((c) => ` Container ${c.name} Removed`), ` Network ${pr.name}_default Removed`]
+    pr.containers = []; pr.running = 0; pr.updatable = false
+    if (q.get('files') === '1') { projects.splice(projects.indexOf(pr), 1); delete composeFiles[pr.name]; log.push(`removed ${dir}/compose.yaml`) }
+    return { ok: true, log: log.join('\n') }
   }],
   ['GET', /^\/system\/backups\/(?<name>[^/]+)$/, (_b, _q, p) => { if (!backups.find((x) => x.name === p.name)) throw [404, { error: 'not found', code: 'not_found' }]; return ['download', p.name] }],
   ['DELETE', /^\/system\/backups\/(?<name>[^/]+)$/, (_b, _q, p) => { backups = backups.filter((x) => x.name !== p.name); return [204, null] }],

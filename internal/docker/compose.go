@@ -29,7 +29,7 @@ var (
 // UpdateError is returned when a compose step fails; Output holds the whole
 // log of the update up to and including the failed step.
 type UpdateError struct {
-	Step   string // "pull", "up" or "prune"
+	Step   string // "pull", "up", "prune"; deploying adds "config" and "down"
 	Output string
 	Err    error
 }

@@ -37,8 +37,20 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 func fail(w http.ResponseWriter, err error) {
 	var cmdErr *sysutil.CmdError
 	switch {
-	case errors.Is(err, ldap.ErrNotFound), errors.Is(err, shares.ErrNotFound), errors.Is(err, storage.ErrNotFound), errors.Is(err, files.ErrNotFound), errors.Is(err, docker.ErrProjectNotFound):
+	case errors.Is(err, ldap.ErrNotFound), errors.Is(err, shares.ErrNotFound), errors.Is(err, storage.ErrNotFound), errors.Is(err, files.ErrNotFound), errors.Is(err, docker.ErrProjectNotFound), errors.Is(err, docker.ErrImageNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, docker.ErrImageInUse):
+		writeError(w, http.StatusConflict, "in_use", err.Error())
+	case errors.Is(err, docker.ErrInvalidProjectName):
+		writeError(w, http.StatusBadRequest, "invalid_name", err.Error())
+	case errors.Is(err, docker.ErrProjectExists):
+		writeError(w, http.StatusConflict, "exists", err.Error())
+	case errors.Is(err, docker.ErrNotManaged):
+		writeError(w, http.StatusBadRequest, "not_managed", err.Error())
+	case errors.Is(err, docker.ErrInvalidCompose):
+		writeError(w, http.StatusBadRequest, "invalid_compose", err.Error())
+	case errors.Is(err, docker.ErrNoComposeDir):
+		writeError(w, http.StatusConflict, "no_compose_dir", err.Error())
 	case errors.Is(err, docker.ErrNotUpdatable):
 		writeError(w, http.StatusBadRequest, "not_updatable", err.Error())
 	case errors.Is(err, docker.ErrUpdateRunning):

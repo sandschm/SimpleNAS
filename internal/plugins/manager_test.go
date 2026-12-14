@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,13 @@ type testPlugin struct {
 	env       pluginsdk.Env
 	// installGate, when set, holds the install hook until it is closed.
 	installGate chan struct{}
+	tile        pluginapi.DashboardTile
+}
+
+func (p *testPlugin) Dashboard(context.Context) pluginapi.DashboardTile {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.tile
 }
 
 func (p *testPlugin) Manifest() pluginapi.Manifest { return p.manifest }
@@ -776,6 +784,63 @@ func TestCoreAPI(t *testing.T) {
 	_ = r.m.Disable(r.ctx, "example")
 	if _, err := host.Info(r.ctx); err == nil {
 		t.Fatal("token still valid after stop")
+	}
+}
+
+// TestDashboardTiles: the overview page gets the tiles of running plugins
+// that declare ui.dashboard, bounded and with a known status only.
+func TestDashboardTiles(t *testing.T) {
+	r := newRig(t)
+	mf := testManifestFor("example", "0.1.0")
+	mf.UI.Dashboard = true
+	r.plugin.manifest = mf
+	r.install(mf)
+	if tiles := r.m.Dashboard(r.ctx, true); len(tiles) != 0 {
+		t.Fatalf("a stopped plugin has no tile: %+v", tiles)
+	}
+	if err := r.m.Enable(r.ctx, "example"); err != nil {
+		t.Fatal(err)
+	}
+	items := make([]pluginapi.DashboardItem, 0, 12)
+	for i := 0; i < 12; i++ {
+		items = append(items, pluginapi.DashboardItem{Label: pluginapi.Text{"de": "Wert", "en": "Value"}, Value: pluginapi.Plain(strconv.Itoa(i)), Icon: "bug"})
+	}
+	r.plugin.mu.Lock()
+	r.plugin.tile = pluginapi.DashboardTile{Status: "fantastic", Message: pluginapi.Text{"en": "all good"}, Items: items}
+	r.plugin.mu.Unlock()
+	tiles := r.m.Dashboard(r.ctx, true)
+	if len(tiles) != 1 || tiles[0].Plugin != "example" || tiles[0].Name != "Example" || tiles[0].Nav == nil || tiles[0].Status != "" ||
+		len(tiles[0].Items) != pluginapi.MaxDashboardItems || tiles[0].Items[3].Value.Get("de") != "3" || tiles[0].Message.Get("de") != "all good" {
+		t.Fatalf("tiles: %+v", tiles)
+	}
+	r.plugin.mu.Lock()
+	r.plugin.tile = pluginapi.DashboardTile{Status: pluginapi.HealthDegraded}
+	r.plugin.mu.Unlock()
+	if tiles := r.m.Dashboard(r.ctx, true); len(tiles) != 1 || tiles[0].Status != pluginapi.HealthDegraded || tiles[0].Items == nil {
+		t.Fatalf("empty tile: %+v", tiles)
+	}
+	// non-admins only see tiles of plugins that open their page to users
+	if tiles := r.m.Dashboard(r.ctx, false); len(tiles) != 0 {
+		t.Fatalf("non-admin: %+v", tiles)
+	}
+	// route
+	mux := http.NewServeMux()
+	wrap := func(h http.HandlerFunc) http.HandlerFunc { return h }
+	r.m.RegisterRoutes(mux, wrap, wrap, func(*http.Request) Identity { return Identity{User: "alice", Admin: true} })
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/plugins/dashboard", nil))
+	var out struct {
+		Tiles []DashboardView `json:"tiles"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 || len(out.Tiles) != 1 || out.Tiles[0].Plugin != "example" {
+		t.Fatalf("route: %d %s", rec.Code, rec.Body.String())
+	}
+	// a plugin without ui.dashboard is never asked
+	if err := r.m.Disable(r.ctx, "example"); err != nil {
+		t.Fatal(err)
+	}
+	if tiles := r.m.Dashboard(r.ctx, true); len(tiles) != 0 {
+		t.Fatalf("disabled plugin: %+v", tiles)
 	}
 }
 

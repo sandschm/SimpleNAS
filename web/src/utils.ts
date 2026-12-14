@@ -1,6 +1,6 @@
 export function fmtBytes(n?: number | null, digits = 1): string {
   if (n === undefined || n === null || isNaN(n)) return '–'
-  if (n < 1024) return `${n} B`
+  if (Math.round(n) < 1024) return `${Math.round(n)} B` // rates are fractional
   const units = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB']
   let v = n / 1024
   let i = 0

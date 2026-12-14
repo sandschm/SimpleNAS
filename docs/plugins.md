@@ -123,13 +123,15 @@ Regeln, die der Kern prüft (`pluginapi.ParseManifest`):
 * `ui.mode`: `none` (nur Liste), `generic` (Formular aus `settings`),
   `iframe` (eigene Seite aus `ui/` im Paket, Einstieg `ui.entry`, Standard
   `ui/index.html`). `ui.users: true` erlaubt auch Nicht-Administratoren die
-  Seite und die weitergeleitete API.
+  Seite und die weitergeleitete API. `ui.dashboard: true` gibt dem Plugin
+  eine Kachel in der Übersicht (§6).
 * `nav.icon` ist ein Name aus der festen Liste der Oberfläche (`puzzle`,
   `shield`, `shield-check`, `cloud`, `cloud-upload`, `refresh-cw`, `clock`,
   `hard-drive`, `database`, `folder-sync`, `bug`, `lock`, `bell`, `activity`,
   `server`, `package`, `globe`, `wifi`, `camera`, `music`, `film`, `image`,
-  `book`, `mail`, `key`, `search`, `zap`, `download`); unbekannte Namen
-  fallen auf `puzzle` zurück.
+  `book`, `mail`, `key`, `search`, `zap`, `download`, `archive`, `folder`);
+  unbekannte Namen fallen auf `puzzle` zurück. Dieselben Namen gelten für
+  die Werte einer Übersichtskachel.
 * `events`: `share.changed`, `mount.changed`, `user.deleted`.
 
 ## 3. Lebenszyklus aus Plugin-Sicht
@@ -213,6 +215,30 @@ Lauf-Historie. Lange Läufe schreiben Fortschritt am besten per `log`.
   (CSP `default-src 'self'`).
 * Die Seite erbt kein Design: `color-scheme: light dark` und transparenter
   Hintergrund fügen sich am besten ein (siehe Beispiel).
+* Die Oberfläche zeigt den iframe **in voller Höhe seines Inhalts** (sie
+  misst `body`); gescrollt wird nur das Browserfenster, die Seite selbst hat
+  keinen Scrollbalken. Deshalb beziehen sich `100vh` und `position: fixed`
+  in der Seite auf ihre ganze Länge, nicht auf das, was man sieht. Den
+  sichtbaren Ausschnitt setzt die Oberfläche als CSS-Variablen auf das
+  Wurzelelement der Seite und hält sie beim Scrollen aktuell:
+  `--sn-viewport-top` (Abstand vom Seitenanfang) und `--sn-viewport-height`.
+  Dialoge, Seitenleisten und Meldungen positionieren sich damit, etwa
+  `.overlay { position: absolute; top: var(--sn-viewport-top, 0px);
+  height: var(--sn-viewport-height, 100vh); }` (siehe
+  `plugins/clamav/ui/style.css`). Der `body` darf nicht auf `100vh` oder
+  `height: 100%` festgelegt sein, sonst wächst die Seite nicht mit.
+* **Kachel in der Übersicht.** Mit `ui.dashboard: true` fragt der Kern das
+  laufende Plugin alle 15 Sekunden (solange die Übersicht offen ist) nach
+  `GET /v1/dashboard` und zeigt die Antwort als große Kachel mit Name,
+  Symbol und Link zur Plugin-Seite. Die Antwort:
+  `{"status":"ok|degraded|error","message":{…},"items":[{"label":{…},"value":{…},"detail":{…},"status":"ok|warn|error","icon":"…"}]}`.
+  Texte sind wie im Manifest `{"de":…,"en":…}` (`pluginapi.Plain` für
+  Zahlen), höchstens acht Werte, `status` färbt Plakette und Symbole.
+  Mit dem Go-SDK genügt die Methode
+  `Dashboard(ctx) pluginapi.DashboardTile` (Interface
+  `pluginsdk.Dashboarder`). Antwortet ein Plugin nicht innerhalb von fünf
+  Sekunden, fehlt seine Kachel; Nicht-Administratoren sehen nur Kacheln von
+  Plugins mit `ui.users`. Beispiel: `plugins/clamav/dashboard.go`.
 * Ohne eigene Seite reicht `ui.mode: generic`; das Formular entsteht aus
   dem Settings-Schema, die Jobs werden darunter aufgelistet.
 
@@ -230,7 +256,10 @@ einem Wurzelverzeichnis `<id>/`:
 
 Daneben `<paket>.sha256` (Ausgabe von `sha256sum`). Für Plugins im
 Repository macht `make plugin-<id>` beides (`make plugin-example`,
-`make plugin-cloud-sync`, `make plugin-clamav`; `make plugins` baut alle). Grenzen: 500 MB
+`make plugin-cloud-sync`, `make plugin-clamav`; `make plugins` baut alle).
+Die Version steht in der Variablen `Version` in `plugins/<id>/main.go`;
+das Manifest meldet sie, und der Paketname folgt ihr
+(`PLUGIN_VERSION=x.y.z` überschreibt sie für einen Bau). Grenzen: 500 MB
 entpackt, 200 MB Download, keine absoluten Pfade, kein `..`, Symlinks nur
 innerhalb des Pakets, keine Gerätedateien.
 
@@ -279,6 +308,7 @@ Der Vertrag ist reines HTTP/JSON über den Unix-Socket aus
 ```
 GET  /v1/manifest                 → Manifest-JSON
 GET  /v1/health                   → {"status":"ok|degraded|error","message":"…","details":{…}}
+GET  /v1/dashboard                → {"status":"…","message":{…},"items":[…]}   (nur mit ui.dashboard, §6)
 PUT  /v1/settings                 → 204, oder 400 {"error":"…","field":"key"}
 POST /v1/lifecycle/install        → {"ok":true,"log":"…"}
 POST /v1/lifecycle/uninstall      ← {"purge":true}            → {"ok":true,"log":"…"}

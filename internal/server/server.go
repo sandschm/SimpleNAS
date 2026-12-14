@@ -83,6 +83,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) *Server {
 	}
 	s.files = files.New(s.shares)
 	s.docker = docker.New(cfg.Docker.Socket)
+	s.docker.SetComposeDir(cfg.Docker.ComposeDir)
 	s.monitor = system.NewMonitor(version)
 	s.sched = scheduler.New(s.store, logger)
 	s.backups = backup.Options{EtcDir: filepath.Dir(cfg.Path()), StateDir: cfg.StateDir, Version: version}
@@ -259,6 +260,13 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/docker/containers/{id}/{action}", adm(s.handleDockerAction))
 	mux.HandleFunc("GET /api/v1/docker/containers/{id}/logs", adm(s.handleDockerLogs))
 	mux.HandleFunc("POST /api/v1/docker/projects/{name}/update", adm(s.handleDockerUpdateProject))
+	mux.HandleFunc("POST /api/v1/docker/projects", adm(s.handleDockerDeployProject))
+	mux.HandleFunc("GET /api/v1/docker/projects/{name}/compose", adm(s.handleDockerProjectFiles))
+	mux.HandleFunc("PUT /api/v1/docker/projects/{name}/compose", adm(s.handleDockerDeployProject))
+	mux.HandleFunc("DELETE /api/v1/docker/projects/{name}", adm(s.handleDockerRemoveProject))
+	mux.HandleFunc("GET /api/v1/docker/images", adm(s.handleDockerImages))
+	mux.HandleFunc("POST /api/v1/docker/images/prune", adm(s.handleDockerPruneImages))
+	mux.HandleFunc("DELETE /api/v1/docker/images/{id}", adm(s.handleDockerRemoveImage))
 
 	s.sched.RegisterRoutes(mux, adm)
 	s.update.RegisterRoutes(mux, adm)

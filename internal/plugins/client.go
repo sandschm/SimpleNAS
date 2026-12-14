@@ -117,6 +117,15 @@ func (c *Client) Health(ctx context.Context) (pluginapi.Health, error) {
 	return h, err
 }
 
+// Dashboard fetches the plugin's tile for the overview page.
+func (c *Client) Dashboard(ctx context.Context) (pluginapi.DashboardTile, error) {
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	defer cancel()
+	var t pluginapi.DashboardTile
+	err := c.do(ctx, http.MethodGet, "/v1/dashboard", nil, &t)
+	return t, err
+}
+
 // PutSettings pushes settings; a 400 comes back as *ProtocolError with Field.
 func (c *Client) PutSettings(ctx context.Context, settings map[string]any) error {
 	ctx, cancel := context.WithTimeout(ctx, hookTimeout)

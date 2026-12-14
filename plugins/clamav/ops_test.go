@@ -1009,6 +1009,69 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+func TestDashboardTile(t *testing.T) {
+	te := newTestPlugin(t, true)
+	ctx := context.Background()
+	p := te.p
+	// before the install hook: only the reason, no figures
+	tile := p.Dashboard(ctx)
+	if tile.Status != pluginapi.HealthDegraded || len(tile.Items) != 0 || tile.Message.Get("de") == "" {
+		t.Fatalf("before install: %+v", tile)
+	}
+	_ = p.state.Update(func(s *state) { s.Installed = true })
+	te.clamd.version = "ClamAV 1.5.5/27845/" + time.Now().Add(-7*time.Hour).Format("Mon Jan _2 15:04:05 2006")
+	te.protect("quarantine")
+	p.det.Add(detection{Time: time.Now(), Path: "/a", Signature: "S", Action: actionQuarantined})
+	bad := filepath.Join(te.share, "docs", "bad")
+	_ = os.WriteFile(bad, []byte("x"), 0o644)
+	if _, err := p.quar.Add(bad, "S", "Share", sourceScan); err != nil {
+		t.Fatal(err)
+	}
+	tile = p.Dashboard(ctx)
+	if tile.Status != pluginapi.HealthOK || len(tile.Message) != 0 || len(tile.Items) != 5 {
+		t.Fatalf("tile: %+v", tile)
+	}
+	want := []struct{ label, value, detail, status, icon string }{
+		{"Scanner", "läuft", "ClamAV 1.5.5", "ok", "shield-check"},
+		{"Signaturen", "27845", "vor 7 Std.", "ok", "database"},
+		{"Freigaben mit Zugriffsschutz", "1 / 1", "über das Samba-Modul", "ok", "lock"},
+		{"Funde in 24 h", "1", "", "warn", "bug"},
+		{"In Quarantäne", "1", "Datei(en)", "warn", "archive"},
+	}
+	for i, w := range want {
+		it := tile.Items[i]
+		if it.Label.Get("de") != w.label || it.Value.Get("de") != w.value || it.Detail.Get("de") != w.detail || it.Status != w.status || it.Icon != w.icon {
+			t.Errorf("item %d: %+v, want %+v", i, it, w)
+		}
+	}
+	if tile.Items[1].Detail.Get("en") != "7 h ago" || tile.Items[0].Value.Get("en") != "running" {
+		t.Errorf("English texts: %+v", tile.Items[:2])
+	}
+	// the protocol endpoint serves it
+	rec := httptest.NewRecorder()
+	pluginsdk.Handler(p, p.env).ServeHTTP(rec, httptest.NewRequest("GET", "/v1/dashboard", nil))
+	var got pluginapi.DashboardTile
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 || len(got.Items) != 5 {
+		t.Fatalf("endpoint: %d %s", rec.Code, rec.Body.String())
+	}
+	if !manifest().UI.Dashboard {
+		t.Fatal("the manifest must announce the tile")
+	}
+	// old signatures and a stopped scanner show in the figures
+	te.clamd.version = "ClamAV 1.5.5/27000/" + time.Now().Add(-5*24*time.Hour).Format("Mon Jan _2 15:04:05 2006")
+	p.forgetStatus()
+	tile = p.Dashboard(ctx)
+	if tile.Status != pluginapi.HealthDegraded || tile.Items[1].Status != "warn" || tile.Items[1].Detail.Get("de") != "veraltet: 5 Tage alt" || tile.Message.Get("de") == "" {
+		t.Fatalf("old signatures: %+v", tile)
+	}
+	down := newTestPlugin(t, false)
+	_ = down.p.state.Update(func(s *state) { s.Installed = true })
+	tile = down.p.Dashboard(ctx)
+	if tile.Items[0].Status != "error" || tile.Items[0].Value.Get("en") != "stopped" || tile.Items[2].Status != "" || tile.Items[2].Value.Get("en") != "0 / 1" {
+		t.Fatalf("scanner down: %+v", tile.Items)
+	}
+}
+
 // ----- protocol and API
 
 func apiCall(t *testing.T, h http.Handler, method, path string, body any, admin bool) (int, map[string]any) {

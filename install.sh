@@ -705,6 +705,7 @@ storage:
   mdadm_conf: /etc/mdadm/mdadm.conf
 docker:
   socket: /var/run/docker.sock
+  compose_dir: /srv/compose
 local_admin:
   enabled: true
   username: admin

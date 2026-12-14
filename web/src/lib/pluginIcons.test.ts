@@ -5,6 +5,7 @@ import { FALLBACK_ICON, iconName, isKnownIcon, pluginIcon, pluginIconNames, plug
 const expected = [
   'puzzle', 'shield', 'shield-check', 'cloud', 'cloud-upload', 'refresh-cw', 'clock', 'hard-drive', 'database', 'folder-sync', 'bug', 'lock',
   'bell', 'activity', 'server', 'package', 'globe', 'wifi', 'camera', 'music', 'film', 'image', 'book', 'mail', 'key', 'search', 'zap', 'download',
+  'archive', 'folder',
 ]
 
 describe('pluginIcons whitelist', () => {

@@ -38,7 +38,7 @@ p { margin: 0.25rem 0; }
 a { color: var(--accent-text); }
 code, .mono { font-family: var(--mono); font-size: 0.9em; }
 code { background: var(--surface-3); padding: 0.1em 0.4em; border-radius: 6px; }
-pre { font-family: var(--mono); font-size: 0.78rem; background: var(--surface-3); padding: 0.8rem; border-radius: var(--radius-sm); overflow: auto; max-height: 55vh; white-space: pre-wrap; word-break: break-all; margin: 0.5rem 0 0; }
+pre { font-family: var(--mono); font-size: 0.78rem; background: var(--surface-3); padding: 0.8rem; border-radius: var(--radius-sm); overflow: auto; max-height: calc(var(--sn-viewport-height, 100vh) * 0.55); white-space: pre-wrap; word-break: break-all; margin: 0.5rem 0 0; }
 .muted { color: var(--muted); }
 .small { font-size: 0.85rem; }
 .xs { font-size: 0.78rem; }
@@ -58,6 +58,7 @@ pre { font-family: var(--mono); font-size: 0.78rem; background: var(--surface-3)
 .card.pad-0 { padding: 0; overflow-x: auto; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.9rem 1.1rem; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .card .card-head { margin: -1.1rem -1.2rem 0.9rem; }
+.card.pad-0 .card-head { margin: 0; } /* no padding to undo: the head would stick out and scroll */
 .empty { padding: 1.6rem 1rem; text-align: center; color: var(--muted); }
 .empty svg { width: 28px; height: 28px; color: var(--accent); opacity: 0.8; margin-bottom: 0.4rem; }
 
@@ -116,15 +117,19 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .spinner { width: 14px; height: 14px; border: 2px solid var(--accent-soft); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; display: inline-block; vertical-align: middle; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); display: flex; align-items: flex-start; justify-content: center; padding: 3vh 1rem; z-index: 50; overflow: auto; }
-.modal { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); width: 100%; max-width: 760px; display: flex; flex-direction: column; max-height: 94vh; }
+/* The page is embedded at its full height, so "fixed" and "100vh" would refer to the
+   whole page. SimpleNAS publishes the visible part as --sn-viewport-top/-height. */
+.overlay { position: absolute; left: 0; right: 0; top: var(--sn-viewport-top, 0px); height: var(--sn-viewport-height, 100vh); background: rgba(15, 23, 42, 0.45); display: flex; align-items: flex-start; justify-content: center; padding: 1rem; z-index: 50; overflow: auto; }
+/* room for a dialog on a page with little content */
+body.has-overlay { min-height: 44rem; }
+.modal { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); width: 100%; max-width: 760px; display: flex; flex-direction: column; max-height: calc(var(--sn-viewport-height, 100vh) - 2rem); }
 .modal.sm { max-width: 460px; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 0.9rem 1.2rem; border-bottom: 1px solid var(--border); }
 .modal-body { padding: 1.1rem 1.2rem; overflow: auto; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 0.5rem; padding: 0.9rem 1.2rem; border-top: 1px solid var(--border); }
 
-.drawer-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.3); z-index: 40; }
-.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, 100%); background: var(--surface); border-left: 1px solid var(--border); box-shadow: var(--shadow-lg); z-index: 45; display: flex; flex-direction: column; }
+.drawer-backdrop { position: absolute; left: 0; right: 0; top: var(--sn-viewport-top, 0px); height: var(--sn-viewport-height, 100vh); background: rgba(15, 23, 42, 0.3); z-index: 40; }
+.drawer { position: absolute; top: var(--sn-viewport-top, 0px); right: 0; height: var(--sn-viewport-height, 100vh); width: min(760px, 100%); background: var(--surface); border-left: 1px solid var(--border); box-shadow: var(--shadow-lg); z-index: 45; display: flex; flex-direction: column; }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.9rem 1.2rem; border-bottom: 1px solid var(--border); }
 .drawer-body { padding: 1rem 1.2rem; overflow: auto; flex: 1; }
 .run-item { border: 1px solid var(--border); border-radius: var(--radius-sm); margin-bottom: 0.6rem; }
@@ -132,7 +137,7 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .run-item .head:hover { background: var(--surface-2); }
 .run-item pre { margin: 0; border-radius: 0 0 var(--radius-sm) var(--radius-sm); border-top: 1px solid var(--border); }
 
-#toasts { position: fixed; right: 1rem; bottom: 1rem; display: flex; flex-direction: column; gap: 0.5rem; z-index: 60; }
+#toasts { position: absolute; right: 1rem; top: calc(var(--sn-viewport-top, 0px) + var(--sn-viewport-height, 100vh) - 1rem); transform: translateY(-100%); display: flex; flex-direction: column; gap: 0.5rem; z-index: 60; }
 .toast { background: var(--surface); border: 1px solid var(--border-strong); border-left: 4px solid var(--accent); box-shadow: var(--shadow-lg); padding: 0.6rem 0.9rem; border-radius: var(--radius-sm); font-size: 0.88rem; max-width: 380px; }
 .toast.error { border-left-color: var(--danger); }
 .toast.success { border-left-color: var(--success); }

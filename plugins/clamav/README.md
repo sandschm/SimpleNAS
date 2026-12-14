@@ -12,6 +12,11 @@ sudo simplenas plugin enable clamav
 
 Voraussetzung sind 3 GB RAM: clamd hält die Signaturen im Speicher (rund 1 GB).
 
+Die Übersicht von SimpleNAS zeigt eine Kachel *Virenscanner* mit denselben
+fünf Werten wie der Kopf der Plugin-Seite: Scanner, Signaturen (Stand und
+Alter), Freigaben mit Zugriffsschutz, Funde in 24 Stunden und Dateien in der
+Quarantäne (ab Version 0.2.0, braucht einen Kern mit Übersichtskacheln).
+
 ## Was die Einrichtung tut
 
 Der Install-Hook läuft beim ersten Aktivieren und nach jedem Plugin-Update;

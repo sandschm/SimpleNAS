@@ -550,7 +550,12 @@ func (s *Server) handleDockerInfo(w http.ResponseWriter, r *http.Request) {
 	if out, err := sysutil.Run(r.Context(), "docker", "compose", "version", "--short"); err == nil {
 		info.ComposeVersion = strings.TrimSpace(out)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"available": true, "info": info})
+	// The engine's own count includes layers it does not list as images
+	// (containerd image store); show the number the image list has.
+	if images, err := s.docker.ListImages(r.Context()); err == nil {
+		info.Images = len(images)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"available": true, "info": info, "compose_dir": s.docker.ComposeDir()})
 }
 
 func (s *Server) handleDockerContainers(w http.ResponseWriter, r *http.Request) {
@@ -563,7 +568,7 @@ func (s *Server) handleDockerContainers(w http.ResponseWriter, r *http.Request) 
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"available": true, "containers": cs, "projects": docker.Projects(cs)})
+	writeJSON(w, http.StatusOK, map[string]any{"available": true, "containers": cs, "projects": s.docker.AnnotateProjects(docker.Projects(cs))})
 }
 
 func (s *Server) handleDockerAction(w http.ResponseWriter, r *http.Request) {

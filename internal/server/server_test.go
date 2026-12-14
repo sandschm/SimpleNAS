@@ -121,4 +121,20 @@ func TestComposeUpdateRouteAndJob(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("compose update without session: %d", resp.StatusCode)
 	}
+	// deploying, removing and the image functions need a session as well
+	for _, rt := range [][2]string{
+		{"POST", "/api/v1/docker/projects"}, {"GET", "/api/v1/docker/projects/test/compose"}, {"PUT", "/api/v1/docker/projects/test/compose"},
+		{"DELETE", "/api/v1/docker/projects/test"}, {"GET", "/api/v1/docker/images"}, {"POST", "/api/v1/docker/images/prune"},
+		{"DELETE", "/api/v1/docker/images/sha256:abc"},
+	} {
+		req, _ := http.NewRequest(rt[0], srv.URL+rt[1], nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s %s without session: %d", rt[0], rt[1], resp.StatusCode)
+		}
+	}
 }

@@ -23,7 +23,7 @@ import (
 )
 
 // Version is injected at build time.
-var Version = "0.1.0"
+var Version = "0.2.0"
 
 // pluginID is the manifest id; it determines all paths.
 const pluginID = "clamav"
@@ -67,7 +67,7 @@ func manifest() pluginapi.Manifest {
 		Requires: pluginapi.Requirements{Core: ">0.3.0", Arch: []string{"arm64", "amd64"}, MinMemoryMB: 3072, Commands: []string{"systemctl"},
 			Units: stockUnits},
 		Nav: &pluginapi.Nav{Label: txt("Virenscanner", "Antivirus"), Icon: "shield-check"},
-		UI:  pluginapi.UI{Mode: "iframe", Entry: "ui/index.html"},
+		UI:  pluginapi.UI{Mode: "iframe", Entry: "ui/index.html", Dashboard: true},
 		Settings: []pluginapi.Field{
 			{Key: "on_access_engine", Type: pluginapi.FieldSelect, Default: engineAuto, Label: txt("Technik des Zugriffsschutzes", "On-access engine"),
 				Options: []pluginapi.Option{

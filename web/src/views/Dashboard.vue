@@ -5,15 +5,28 @@ import { useRouter } from 'vue-router'
 import { api } from '@/api'
 import { fmtBytes, fmtRate, fmtDuration, pct } from '@/utils'
 import { currentLocale } from '@/i18n'
+import { localize, type LocalizedText } from '@/lib/schemaForm'
+import { pluginIcon } from '@/lib/pluginIcons'
 import Ring from '@/components/ui/Ring.vue'
 import UsbWizard from '@/components/UsbWizard.vue'
 import { Cpu, MemoryStick, Thermometer, Clock, HardDrive, Activity, Share2, Users, Container, Usb, Plus, Info, Network } from 'lucide-vue-next'
 
-const { t } = useI18n()
+/** A plugin's tile for this page (GET /api/v1/plugins/dashboard). */
+interface PluginTile {
+  plugin: string
+  name: string
+  nav?: { label?: LocalizedText; icon?: string | null } | null
+  status?: 'ok' | 'degraded' | 'error' | ''
+  message?: LocalizedText
+  items: { label?: LocalizedText; value?: LocalizedText; detail?: LocalizedText; status?: 'ok' | 'warn' | 'error' | ''; icon?: string }[]
+}
+
+const { t, locale } = useI18n()
 const router = useRouter()
 const stats = ref<any>(null)
 const info = ref<any>(null)
 const overview = ref<any>(null)
+const tiles = ref<PluginTile[]>([])
 const wizard = ref(false)
 let timer: any
 let timer2: any
@@ -24,16 +37,30 @@ async function loadStats() {
 async function loadOverview() {
   try { overview.value = await api.get('/system/overview') } catch { /* ignore */ }
 }
+async function loadTiles() {
+  try { tiles.value = (await api.get<{ tiles: PluginTile[] }>('/plugins/dashboard')).tiles || [] } catch { /* plugins are optional here */ }
+}
 onMounted(async () => {
   try { info.value = await api.get('/system/info') } catch { /* ignore */ }
-  await Promise.all([loadStats(), loadOverview()])
+  await Promise.all([loadStats(), loadOverview(), loadTiles()])
   timer = setInterval(loadStats, 3000)
-  timer2 = setInterval(loadOverview, 15000)
+  timer2 = setInterval(() => { loadOverview(); loadTiles() }, 15000)
 })
 onUnmounted(() => { clearInterval(timer); clearInterval(timer2) })
 
 const serviceLabels: Record<string, string> = { slapd: 'LDAP', sssd: 'SSSD', smbd: 'SMB', nmbd: 'NetBIOS', 'nfs-server': 'NFS', docker: 'Docker', 'avahi-daemon': 'mDNS', wsdd: 'WSD' }
 const memPct = () => pct(stats.value?.mem_used, stats.value?.mem_total)
+
+/** Gradient of an item's icon box by its status (default: the accent blue). */
+function itemColors(status?: string): string {
+  if (status === 'ok') return '--c1: #34d399; --c2: #059669'
+  if (status === 'warn') return '--c1: #fb923c; --c2: #ea580c'
+  if (status === 'error') return '--c1: #f87171; --c2: #dc2626'
+  return '--c1: #60a5fa; --c2: #2563eb'
+}
+function tileBadge(status?: string): string {
+  return status === 'ok' ? 'success' : status === 'degraded' ? 'warn' : status === 'error' ? 'danger' : ''
+}
 </script>
 
 <template>
@@ -96,6 +123,27 @@ const memPct = () => pct(stats.value?.mem_used, stats.value?.mem_total)
     </div>
   </div>
 
+  <div v-for="tl in tiles" :key="tl.plugin" class="card">
+    <div class="card-head">
+      <h2 class="flex-wrap">
+        <component :is="pluginIcon(tl.nav?.icon)" /> {{ localize(tl.nav?.label, locale, tl.name) }}
+        <span v-if="tl.status" class="badge" :class="tileBadge(tl.status)">{{ t(`plugins.health.${tl.status}`) }}</span>
+      </h2>
+      <button class="btn sm ghost" @click="router.push('/plugins/' + tl.plugin)">{{ t('dashboard.open') }} →</button>
+    </div>
+    <div v-if="localize(tl.message, locale)" class="small mb-2" :class="{ 'danger-text': tl.status === 'error', 'warn-text': tl.status === 'degraded', muted: tl.status === 'ok' || !tl.status }">{{ localize(tl.message, locale) }}</div>
+    <div class="plugin-items">
+      <div v-for="(it, i) in tl.items" :key="i" class="tile">
+        <div class="ico" :style="itemColors(it.status)"><component :is="pluginIcon(it.icon)" /></div>
+        <div style="min-width: 0">
+          <div class="val truncate" style="font-size: 1.15rem" :title="localize(it.value, locale)">{{ localize(it.value, locale, '–') }}</div>
+          <div class="lbl">{{ localize(it.label, locale) }}</div>
+          <div v-if="localize(it.detail, locale)" class="xs muted">{{ localize(it.detail, locale) }}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="grid grid-2">
     <div class="card">
       <div class="card-head"><h2><Plus /> {{ t('dashboard.quick') }}</h2></div>
@@ -120,3 +168,8 @@ const memPct = () => pct(stats.value?.mem_used, stats.value?.mem_total)
   </div>
   <UsbWizard v-if="wizard" @close="wizard = false" @done="wizard = false; loadOverview()" />
 </template>
+
+<style scoped>
+/* all figures of a plugin tile in one row where there is room */
+.plugin-items { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+</style>

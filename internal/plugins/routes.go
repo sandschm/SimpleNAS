@@ -54,6 +54,9 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux, adm, usr Wrap, identity Ide
 			"catalog_configured": m.CatalogConfigured(),
 		})
 	}))
+	mux.HandleFunc("GET /api/v1/plugins/dashboard", usr(func(w http.ResponseWriter, r *http.Request) {
+		httpx.JSON(w, 200, map[string]any{"tiles": m.Dashboard(r.Context(), identity(r).Admin)})
+	}))
 	mux.HandleFunc("GET /api/v1/plugins/catalog", adm(func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, 200, m.Catalog(r.Context()))
 	}))

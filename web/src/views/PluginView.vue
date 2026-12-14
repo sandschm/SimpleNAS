@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, ApiError } from '@/api'
@@ -35,6 +35,60 @@ const iframeSrc = computed(() => {
   return `/plugins/${encodeURIComponent(id.value)}/${entry.startsWith('ui/') ? entry : 'ui/index.html'}`
 })
 const desc = computed(() => localize(plugin.value?.description, locale.value))
+
+// ----- iframe sizing
+// The plugin page is shown at its full height, so the browser window is the
+// only thing that scrolls. Because "100vh" and "position: fixed" inside the
+// frame then refer to the whole page, the visible part of the frame is
+// published to it as CSS variables (--sn-viewport-top, --sn-viewport-height)
+// for dialogs and toasts to position themselves.
+const frame = ref<HTMLIFrameElement | null>(null)
+const frameHeight = ref(480)
+let frameObserver: ResizeObserver | null = null
+// the host page's layout moves the frame too (cards above it load later)
+const hostObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => publishViewport())
+
+function publishViewport() {
+  const el = frame.value
+  const root = el?.contentDocument?.documentElement
+  if (!el || !root) return
+  const rect = el.getBoundingClientRect()
+  const topbar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h')) || 0
+  const top = Math.max(0, topbar - rect.top)
+  const bottom = Math.min(rect.height, window.innerHeight - rect.top)
+  root.style.setProperty('--sn-viewport-top', `${Math.round(top)}px`)
+  root.style.setProperty('--sn-viewport-height', `${Math.max(240, Math.round(bottom - top))}px`)
+}
+function measureFrame() {
+  const body = frame.value?.contentDocument?.body
+  if (!body) return
+  // the body, not the document: a document is never shorter than its frame
+  const h = Math.ceil(body.getBoundingClientRect().height)
+  if (h > 0 && h !== frameHeight.value) frameHeight.value = Math.max(h, 160)
+  nextTick(publishViewport)
+}
+function onFrameLoad() {
+  frameObserver?.disconnect()
+  frameObserver = null
+  const win = frame.value?.contentWindow as (Window & typeof globalThis) | null | undefined
+  const body = frame.value?.contentDocument?.body
+  if (!win || !body) return
+  // the observer of the frame's own window: it fires reliably for its document
+  frameObserver = new win.ResizeObserver(() => measureFrame())
+  frameObserver.observe(body)
+  measureFrame()
+}
+onMounted(() => {
+  window.addEventListener('scroll', publishViewport, { passive: true })
+  window.addEventListener('resize', publishViewport)
+  hostObserver?.observe(document.body)
+})
+onUnmounted(() => {
+  window.removeEventListener('scroll', publishViewport)
+  window.removeEventListener('resize', publishViewport)
+  hostObserver?.disconnect()
+  frameObserver?.disconnect()
+})
 
 function stateClass(s: string) {
   if (s === 'running') return 'success'
@@ -162,8 +216,8 @@ async function enable() {
     </div>
 
     <div v-if="showIframe" class="card pad-0" style="overflow: hidden">
-      <iframe v-if="running" :src="iframeSrc" :title="plugin.name" sandbox="allow-scripts allow-same-origin allow-forms"
-        style="display: block; width: 100%; border: 0; height: calc(100vh - var(--topbar-h) - 230px); min-height: 480px" />
+      <iframe v-if="running" ref="frame" :src="iframeSrc" :title="plugin.name" sandbox="allow-scripts allow-same-origin allow-forms" scrolling="no"
+        :style="{ display: 'block', width: '100%', border: 0, height: frameHeight + 'px' }" @load="onFrameLoad" />
       <div v-else class="alert warn small" style="margin: 1rem"><TriangleAlert /><span>{{ t('plugins.notRunning', { state: stateLabel(plugin.state) }) }}</span></div>
     </div>
 

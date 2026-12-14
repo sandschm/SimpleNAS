@@ -58,6 +58,9 @@ func (f *fake) RunJob(ctx context.Context, kind string, p map[string]any, log Lo
 	}
 	return "done", nil
 }
+func (f *fake) Dashboard(ctx context.Context) pluginapi.DashboardTile {
+	return pluginapi.DashboardTile{Status: pluginapi.HealthOK, Items: []pluginapi.DashboardItem{{Label: pluginapi.Text{"en": "Runs"}, Value: pluginapi.Plain("3")}}}
+}
 func (f *fake) API() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, admin, groups := Identity(r)
@@ -134,6 +137,9 @@ func TestHandler(t *testing.T) {
 	if code != 200 || out["path"] != "/status" || out["user"] != "alice" || out["admin"] != true || len(out["groups"].([]any)) != 2 {
 		t.Fatalf("api: %d %v", code, out)
 	}
+	if code, out := call(t, h, "GET", "/v1/dashboard", nil, nil); code != 200 || out["status"] != "ok" || len(out["items"].([]any)) != 1 || out["items"].([]any)[0].(map[string]any)["value"].(map[string]any)["en"] != "3" {
+		t.Fatalf("dashboard: %d %v", code, out)
+	}
 	if code, out := call(t, h, "GET", "/v1/nothing", nil, nil); code != 404 || out["code"] != "not_found" {
 		t.Fatalf("unknown: %d %v", code, out)
 	}
@@ -172,6 +178,9 @@ func TestHandlerWithoutOptionalInterfaces(t *testing.T) {
 	}
 	if code, out := call(t, h, "GET", "/v1/api/x", nil, nil); code != 404 || out["code"] != "not_found" {
 		t.Fatal("api should be not found")
+	}
+	if code, out := call(t, h, "GET", "/v1/dashboard", nil, nil); code != 404 || out["code"] != "not_found" {
+		t.Fatal("dashboard should be not found")
 	}
 }
 

@@ -12,7 +12,7 @@
 //
 // Optional capabilities are added by implementing the small interfaces
 // below (SettingsReceiver, Installer, ShareConfigurer, EventHandler,
-// JobRunner, APIHandler).
+// JobRunner, Dashboarder, APIHandler).
 package pluginsdk
 
 import (
@@ -70,6 +70,12 @@ type EventHandler interface {
 // JobRunner executes the job kinds declared in the manifest.
 type JobRunner interface {
 	RunJob(ctx context.Context, kind string, params map[string]any, log Logf) (message string, err error)
+}
+
+// Dashboarder provides the plugin's tile for the overview page. The
+// manifest must set ui.dashboard for the core to ask.
+type Dashboarder interface {
+	Dashboard(ctx context.Context) pluginapi.DashboardTile
 }
 
 // APIHandler serves the plugin's own API. Requests arrive with the path
@@ -175,6 +181,18 @@ func Handler(p Plugin, env Env) http.Handler {
 			h.Status = pluginapi.HealthOK
 		}
 		writeJSON(w, http.StatusOK, h)
+	})
+	mux.HandleFunc("GET /v1/dashboard", func(w http.ResponseWriter, r *http.Request) {
+		d, ok := p.(Dashboarder)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, pluginapi.ErrorBody{Error: "plugin has no dashboard tile", Code: "not_found"})
+			return
+		}
+		tile := d.Dashboard(r.Context())
+		if tile.Items == nil {
+			tile.Items = []pluginapi.DashboardItem{}
+		}
+		writeJSON(w, http.StatusOK, tile)
 	})
 	mux.HandleFunc("PUT /v1/settings", func(w http.ResponseWriter, r *http.Request) {
 		var settings map[string]any

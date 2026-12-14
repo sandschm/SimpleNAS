@@ -395,13 +395,14 @@
   // ----------------------------------------------------------------- modal
   function modal(title, body, footer, size = '') {
     const root = document.getElementById('modal-root')
-    const close = () => { root.replaceChildren(); document.removeEventListener('keydown', onKey) }
+    const close = () => { root.replaceChildren(); document.body.classList.remove('has-overlay'); document.removeEventListener('keydown', onKey) }
     const onKey = (e) => { if (e.key === 'Escape') close() }
     const box = h('div', { class: 'modal ' + size, role: 'dialog', 'aria-modal': 'true' },
       h('div', { class: 'modal-head' }, h('h2', null, title), h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': t('close'), onClick: close }, icon('x'))),
       h('div', { class: 'modal-body' }, body),
       footer ? h('div', { class: 'modal-foot' }, footer) : null)
     root.replaceChildren(h('div', { class: 'overlay', onMousedown: (e) => { if (e.target === e.currentTarget) close() } }, box))
+    document.body.classList.add('has-overlay')
     document.addEventListener('keydown', onKey)
     return close
   }

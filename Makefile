@@ -7,8 +7,11 @@ INSTALL_ARGS ?=
 SHA256  := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo "shasum -a 256")
 PKG_DIR  = build/pkg/simplenas-$(VERSION)
 TARBALL  = build/simplenas_$(VERSION)_linux-arm64.tar.gz
-# Plugins carry their own semantic version (plugin.json), independent of the core.
-PLUGIN_VERSION ?= 0.1.0
+# Plugins carry their own semantic version, independent of the core: the
+# "Version" variable in plugins/<id>/main.go, which the manifest reports and
+# which names the package. PLUGIN_VERSION=x.y.z overrides it for one build.
+PLUGIN_VERSION ?=
+PLUGIN_LDFLAGS  = -s -w$(if $(PLUGIN_VERSION), -X main.Version=$(PLUGIN_VERSION),)
 PLUGIN_ARCH    ?= arm64
 
 .PHONY: all web backend release test lint deploy mock clean plugins
@@ -49,15 +52,18 @@ release: web
 ## and program never disagree. ui/ and README.md are included when present.
 plugin-%:
 	rm -rf build/plugin-$* && mkdir -p build/plugin-$*/$*/bin build/plugin-$*/native
-	go build -trimpath -ldflags "-s -w -X main.Version=$(PLUGIN_VERSION)" -o build/plugin-$*/native/$* ./plugins/$*
+	go build -trimpath -ldflags "$(PLUGIN_LDFLAGS)" -o build/plugin-$*/native/$* ./plugins/$*
 	build/plugin-$*/native/$* manifest > build/plugin-$*/$*/plugin.json
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(PLUGIN_ARCH) go build -trimpath -ldflags "-s -w -X main.Version=$(PLUGIN_VERSION)" -o build/plugin-$*/$*/bin/simplenas-plugin-$* ./plugins/$*
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(PLUGIN_ARCH) go build -trimpath -ldflags "$(PLUGIN_LDFLAGS)" -o build/plugin-$*/$*/bin/simplenas-plugin-$* ./plugins/$*
 	@if [ -d plugins/$*/ui ]; then cp -R plugins/$*/ui build/plugin-$*/$*/ui; fi
 	@if [ -f plugins/$*/README.md ]; then install -m 0644 plugins/$*/README.md build/plugin-$*/$*/README.md; fi
-	COPYFILE_DISABLE=1 tar --no-xattrs -C build/plugin-$* -czf build/simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz $*
-	cd build && $(SHA256) simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz > simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz.sha256
+	@v=$$(sed -n 's/^  "version": "\([0-9A-Za-z.+-]*\)",$$/\1/p' build/plugin-$*/$*/plugin.json | head -n 1); \
+	test -n "$$v" || { echo "no version in the manifest of $*" >&2; exit 1; }; \
+	pkg=simplenas-plugin-$*_$${v}_linux-$(PLUGIN_ARCH).tar.gz; \
+	COPYFILE_DISABLE=1 tar --no-xattrs -C build/plugin-$* -czf build/$$pkg $* && \
+	(cd build && $(SHA256) $$pkg > $$pkg.sha256) && \
+	ls -lh build/$$pkg && cat build/$$pkg.sha256
 	rm -rf build/plugin-$*
-	@ls -lh build/simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz && cat build/simplenas-plugin-$*_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz.sha256
 
 ## All plugins in the repository.
 plugins: plugin-example plugin-cloud-sync plugin-clamav

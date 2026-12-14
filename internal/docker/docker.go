@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,7 +24,11 @@ import (
 type Client struct {
 	socket string
 	http   *http.Client
-	run    Runner // executes docker compose; defaultRunner when nil
+	long   *http.Client // no overall timeout: for calls bounded by their context (image prune)
+	run    Runner       // executes docker compose; defaultRunner when nil
+	// composeDir holds the compose projects deployed from the web UI, one
+	// directory per project (deploy.go). Empty: deploying is switched off.
+	composeDir string
 
 	updMu    sync.Mutex
 	updating map[string]bool // compose projects with an update in progress
@@ -37,7 +42,27 @@ func New(socket string) *Client {
 			return d.DialContext(ctx, "unix", socket)
 		},
 	}
-	return &Client{socket: socket, http: &http.Client{Transport: tr, Timeout: 60 * time.Second}, run: defaultRunner, updating: map[string]bool{}}
+	return &Client{
+		socket: socket, http: &http.Client{Transport: tr, Timeout: 60 * time.Second}, long: &http.Client{Transport: tr},
+		run: defaultRunner, updating: map[string]bool{},
+	}
+}
+
+// APIError is an error answer of the Docker engine.
+type APIError struct {
+	Status  int
+	Message string
+}
+
+func (e *APIError) Error() string { return fmt.Sprintf("docker: %s (%d)", e.Message, e.Status) }
+
+// apiStatus returns the HTTP status of an engine error, 0 for other errors.
+func apiStatus(err error) int {
+	var ae *APIError
+	if errors.As(err, &ae) {
+		return ae.Status
+	}
+	return 0
 }
 
 // Available reports whether the socket exists.
@@ -47,6 +72,10 @@ func (c *Client) Available() bool {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	return c.doWith(ctx, c.http, method, path, body)
+}
+
+func (c *Client) doWith(ctx context.Context, hc *http.Client, method, path string, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+path, body)
 	if err != nil {
 		return nil, err
@@ -54,7 +83,7 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("docker: %w", err)
 	}
@@ -68,7 +97,7 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*
 		if e.Message == "" {
 			e.Message = strings.TrimSpace(string(b))
 		}
-		return nil, fmt.Errorf("docker: %s (%d)", e.Message, resp.StatusCode)
+		return nil, &APIError{Status: resp.StatusCode, Message: e.Message}
 	}
 	return resp, nil
 }
@@ -275,6 +304,10 @@ type Project struct {
 	// Updatable is true when UpdateProject can run docker compose for the
 	// project: it has a name and at least one config file.
 	Updatable bool `json:"updatable"`
+	// Managed is true for projects deployed from the web UI: their compose
+	// file lives in the compose directory and can be edited there
+	// (AnnotateProjects sets it).
+	Managed bool `json:"managed"`
 }
 
 // Projects groups containers by compose project; standalone containers are

@@ -90,6 +90,9 @@ type StorageConfig struct {
 
 type DockerConfig struct {
 	Socket string `yaml:"socket"`
+	// ComposeDir holds the compose projects deployed from the web UI, one
+	// directory per project.
+	ComposeDir string `yaml:"compose_dir"`
 }
 
 type LocalAdminConfig struct {
@@ -175,7 +178,7 @@ func Default() *Config {
 			CredentialsDir: "/etc/simplenas/credentials",
 			MdadmConf:      "/etc/mdadm/mdadm.conf",
 		},
-		Docker:     DockerConfig{Socket: "/var/run/docker.sock"},
+		Docker:     DockerConfig{Socket: "/var/run/docker.sock", ComposeDir: "/srv/compose"},
 		LocalAdmin: LocalAdminConfig{Enabled: true, Username: "admin"},
 		Session:    SessionConfig{TTLHours: 12},
 		Services: ServicesConfig{Optional: []string{

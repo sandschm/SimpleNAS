@@ -128,9 +128,10 @@ type Nav struct {
 
 // UI describes how the web UI renders the plugin page.
 type UI struct {
-	Mode  string `json:"mode,omitempty"`  // none | generic | iframe
-	Entry string `json:"entry,omitempty"` // iframe entry, relative to the plugin dir (default ui/index.html)
-	Users bool   `json:"users,omitempty"` // non-admin users may open the page and the proxied API
+	Mode      string `json:"mode,omitempty"`      // none | generic | iframe
+	Entry     string `json:"entry,omitempty"`     // iframe entry, relative to the plugin dir (default ui/index.html)
+	Users     bool   `json:"users,omitempty"`     // non-admin users may open the page and the proxied API
+	Dashboard bool   `json:"dashboard,omitempty"` // the plugin serves a tile for the overview page (GET /v1/dashboard)
 }
 
 // Manifest is plugin.json.
@@ -488,6 +489,30 @@ const (
 	HealthDegraded = "degraded"
 	HealthError    = "error"
 )
+
+// DashboardTile is what a plugin shows on the overview page: a handful of
+// key figures under the plugin's name. The core asks for it with
+// GET /v1/dashboard when the manifest sets ui.dashboard.
+type DashboardTile struct {
+	Status  string          `json:"status,omitempty"`  // ok | degraded | error: colours the tile's badge
+	Message Text            `json:"message,omitempty"` // one line under the title, e.g. what is wrong
+	Items   []DashboardItem `json:"items"`             // at most MaxDashboardItems are shown
+}
+
+// DashboardItem is one figure of a dashboard tile.
+type DashboardItem struct {
+	Label  Text   `json:"label"`
+	Value  Text   `json:"value"`            // use Plain for numbers and other text that needs no translation
+	Detail Text   `json:"detail,omitempty"` // small print under the value
+	Status string `json:"status,omitempty"` // "" | ok | warn | error: colours the icon
+	Icon   string `json:"icon,omitempty"`   // a name from the UI's icon list (nav.icon)
+}
+
+// MaxDashboardItems bounds the items of a tile.
+const MaxDashboardItems = 8
+
+// Plain wraps text that is the same in every language (numbers, versions).
+func Plain(s string) Text { return Text{"en": s} }
 
 // ShareInfo is the share representation plugins see (share-config hook and
 // core API).

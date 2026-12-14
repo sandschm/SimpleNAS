@@ -1,7 +1,7 @@
 // Whitelist of lucide icons a plugin manifest may reference in `nav.icon`.
 import {
   Puzzle, Shield, ShieldCheck, Cloud, CloudUpload, RefreshCw, Clock, HardDrive, Database, FolderSync, Bug, Lock, Bell,
-  Activity, Server, Package, Globe, Wifi, Camera, Music, Film, Image as ImageIcon, Book, Mail, Key, Search, Zap, Download,
+  Activity, Server, Package, Globe, Wifi, Camera, Music, Film, Image as ImageIcon, Book, Mail, Key, Search, Zap, Download, Archive, Folder,
 } from 'lucide-vue-next'
 import type { Component } from 'vue'
 
@@ -34,6 +34,8 @@ export const pluginIcons: Record<string, Component> = {
   search: Search,
   zap: Zap,
   download: Download,
+  archive: Archive,
+  folder: Folder,
 }
 
 export const FALLBACK_ICON = 'puzzle'

@@ -23,7 +23,7 @@ import (
 )
 
 // Version is injected at build time.
-var Version = "0.1.0"
+var Version = "0.1.1"
 
 // pluginID is the manifest id; it determines all paths.
 const pluginID = "cloud-sync"
