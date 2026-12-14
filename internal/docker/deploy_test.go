@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -180,6 +181,13 @@ func TestDeployProjectRejects(t *testing.T) {
 	}
 	if c.managed("web") || len(c.AnnotateProjects(nil)) != 0 {
 		t.Fatal("no compose directory: nothing is managed")
+	}
+	// no containers at all: an empty list, not null in JSON
+	for _, dir := range []string{"", dir} {
+		c.SetComposeDir(dir)
+		if b, _ := json.Marshal(c.AnnotateProjects(Projects(nil))); string(b) != "[]" {
+			t.Fatalf("compose dir %q: %s", dir, b)
+		}
 	}
 }
 

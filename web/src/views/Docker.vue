@@ -352,7 +352,7 @@ async function deleteSchedule() {
       </tbody>
     </table>
   </div>
-  <div v-if="data.available && !data.projects.length" class="card empty"><Container /><div>{{ t('docker.noContainers') }}</div></div>
+  <div v-if="data.available && !data.projects?.length" class="card empty"><Container /><div>{{ t('docker.noContainers') }}</div></div>
   <Modal v-if="logs.open" :title="t('docker.logsOf', { name: logs.name })" size="lg" @close="logs.open = false"><pre>{{ logs.text || '…' }}</pre></Modal>
 
   <Modal v-if="result.open" :title="result.title" size="lg" @close="result.open = false">

@@ -97,7 +97,8 @@ func samePath(a, b string) bool {
 // name with a directory, but was started from another compose file, is not
 // marked.
 func (c *Client) AnnotateProjects(projects []Project) []Project {
-	out := append([]Project(nil), projects...)
+	// never nil: the UI reads projects.length
+	out := append(make([]Project, 0, len(projects)), projects...)
 	if c.composeDir == "" {
 		return out
 	}
