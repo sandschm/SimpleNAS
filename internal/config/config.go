@@ -183,7 +183,7 @@ func Default() *Config {
 			"cups", "cups-browsed", "triggerhappy", "snapd", "avahi-daemon",
 			"nfs-server", "smbd", "nmbd", "wsdd-server", "wsdd", "docker", "slapd", "sssd",
 		}},
-		Update: UpdateConfig{Source: "github", GitHubRepo: "simplenas/simplenas", Channel: "stable", Check: true},
+		Update: UpdateConfig{Source: "github", GitHubRepo: "sandschm/SimpleNAS", Channel: "stable", Check: true},
 	}
 }
 

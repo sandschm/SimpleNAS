@@ -158,9 +158,9 @@ function setState(p, state, delayed) {
 // ---------------------------------------------------------------------------------------------- update / backups
 const breaking = !!process.env.MOCK_UPGRADE
 const update = {
-  current: 'v0.2.0', arch: 'arm64', source: 'github', repo: 'simplenas/simplenas', channel: 'stable', check: true, auto_install: false,
+  current: 'v0.2.0', arch: 'arm64', source: 'github', repo: 'sandschm/SimpleNAS', channel: 'stable', check: true, auto_install: false,
   checked_at: '2026-12-14T01:00:00Z', check_error: null,
-  latest: { version: breaking ? 'v1.0.0' : 'v0.3.0', published: '2026-12-13T18:00:00Z', url: 'https://github.com/simplenas/simplenas/releases/tag/v0.3.0', breaking, asset: `simplenas_${breaking ? 'v1.0.0' : 'v0.3.0'}_linux-arm64.tar.gz`,
+  latest: { version: breaking ? 'v1.0.0' : 'v0.3.0', published: '2026-12-13T18:00:00Z', url: 'https://github.com/sandschm/SimpleNAS/releases/tag/v0.3.0', breaking, asset: `simplenas_${breaking ? 'v1.0.0' : 'v0.3.0'}_linux-arm64.tar.gz`,
     notes: '## Neu\n\n- Plugin-System mit Katalog, Upload und generischem Formular\n- Update aus der Oberfläche mit Backup und Rollback\n- Zeitplaner (API)\n\n## Behoben\n\n- Samba-Neustart nach Freigabe-Änderung dauerte zu lange\n- NFS-Export für Netze mit Präfix /8' + (breaking ? '\n\n## Breaking\n\n- Dokumentformat der Freigaben geändert (Migration 0002-share-plugins)' : '') },
   available: true, kind: breaking ? 'upgrade' : 'update',
   status: { phase: 'idle', ok: null, message: '', from: '', to: '', mode: 'update', started: null, updated: null, active: false, log: '/var/log/simplenas-install.log' },

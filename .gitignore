@@ -1,11 +1,37 @@
-# build output
+# Build output
 /build/
-/web/node_modules/
 /web/dist/*
-# local dev
-/.env
-*.log
-/dev/
-.DS_Store
 !/web/dist/.gitkeep
+
+# Go
+*.test
+*.out
+/coverage/
+
+# Node / Vite
+/web/node_modules/
+/web/coverage/
+/web/.vite/
+*.tsbuildinfo
+npm-debug.log*
+
+# Local development (Browser-Pane-Proxy, lokale Claude-Einstellungen, Umgebungen)
+/.env
+/.env.*
+/dev/
+*.log
 /.claude/launch.json
+/.claude/settings.local.json
+
+# Keys, certificates and passwords never belong in the repository
+*.pem
+*.key
+*.crt
+*.pw
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~

@@ -131,7 +131,7 @@ Plugin-Optionen (Abschnitt 7.9).
   ```yaml
   update:
     source: github            # github | none
-    github_repo: simplenas/simplenas
+    github_repo: sandschm/SimpleNAS
     channel: stable           # stable | prerelease
     check: true               # täglicher Check über den Scheduler (Job core.update-check)
     auto_install: false       # Updates (keine Upgrades) automatisch einspielen

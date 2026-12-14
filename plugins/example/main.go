@@ -30,7 +30,7 @@ func manifest() pluginapi.Manifest {
 		Protocol:    pluginapi.Protocol,
 		Exec:        "bin/simplenas-plugin-example",
 		Description: pluginapi.Text{"de": "Referenz-Plugin: zeigt Einstellungen, Jobs, Freigabe-Optionen und eine eigene Seite.", "en": "Reference plugin: shows settings, jobs, share options and an own page."},
-		Homepage:    "https://github.com/simplenas/simplenas/tree/main/plugins/example",
+		Homepage:    "https://github.com/sandschm/SimpleNAS/tree/main/plugins/example",
 		Requires:    pluginapi.Requirements{Core: ">=0.0.0", Arch: []string{"arm64", "amd64"}},
 		Nav:         &pluginapi.Nav{Label: pluginapi.Text{"de": "Beispiel", "en": "Example"}, Icon: "puzzle"},
 		UI:          pluginapi.UI{Mode: "iframe", Entry: "ui/index.html"},

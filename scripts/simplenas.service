@@ -1,6 +1,6 @@
 [Unit]
 Description=SimpleNAS web UI and API
-Documentation=https://github.com/simplenas/simplenas
+Documentation=https://github.com/sandschm/SimpleNAS
 After=network-online.target slapd.service sssd.service smbd.service
 Wants=network-online.target
 
