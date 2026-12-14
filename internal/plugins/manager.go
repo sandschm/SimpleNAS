@@ -640,6 +640,10 @@ func (m *Manager) UpdateSettings(ctx context.Context, id string, incoming map[st
 	if err := m.store.SaveSettings(id, vals); err != nil {
 		return nil, err
 	}
+	// settings may change what the plugin contributes to a share
+	if in.isRunning() {
+		m.sharesDirty(in)
+	}
 	return pluginapi.MaskSecrets(in.manifest.Settings, vals), nil
 }
 

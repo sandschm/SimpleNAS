@@ -569,6 +569,14 @@ func TestSettings(t *testing.T) {
 	if stored["greeting"] != "servus" {
 		t.Fatal("rejected settings must not be stored")
 	}
+	// accepted settings of a running plugin with share options re-render the shares
+	waitFor(t, "share re-render after enable", func() bool { return r.applied.Load() >= 1 })
+	time.Sleep(50 * time.Millisecond)
+	before := r.applied.Load()
+	if _, err := r.m.UpdateSettings(r.ctx, "example", map[string]any{"greeting": "ahoi"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "share re-render after a settings change", func() bool { return r.applied.Load() > before })
 	if _, err := r.m.UpdateSettings(r.ctx, "example", map[string]any{"greeting": "hi"}); err != nil {
 		t.Fatal(err)
 	}
