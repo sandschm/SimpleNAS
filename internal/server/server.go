@@ -185,6 +185,7 @@ func (s *Server) routes() http.Handler {
 
 	// public
 	mux.HandleFunc("GET /api/v1/public/info", s.handlePublicInfo)
+	mux.HandleFunc("GET /api/v1/public/update", s.handlePublicUpdate)
 	mux.HandleFunc("GET /api/v1/public/ca.crt", s.handleCADownload)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)

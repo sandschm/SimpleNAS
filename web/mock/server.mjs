@@ -238,6 +238,7 @@ const routes = {
   },
   'POST /plugins/upload': () => [202, startTask('uploaded', { version: '0.0.1', name: 'Uploaded Plugin' })],
   'GET /system/update': () => update,
+  'GET /public/update': () => ({ current: update.current, status: update.status }),
   'POST /system/update/check': () => { update.checked_at = now(); update.check_error = null; return update },
   'POST /system/update/install': (b) => { installUpdate(b.version, !!b.upgrade, false); return [202, { ok: true }] },
   'POST /system/update/upload': (_, q, __, req) => { installUpdate('', /name="upgrade"\r\n\r\ntrue/.test(req.rawBody || ''), true); return [202, { ok: true }] },

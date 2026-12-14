@@ -397,6 +397,7 @@ if [[ $MODE == rollback ]]; then
   [[ -f "$UPDATE_DIR/last-backup" ]] && info "Backup:      $(head -n1 "$UPDATE_DIR/last-backup")"
   info "Log:         $LOG"
   if [[ $ASSUME_YES -ne 1 ]]; then
+    [[ -t 0 ]] || die "no terminal to ask on; pass -y to run without questions"
     read -r -p "Continue? [Y/n] " ans
     [[ -z "$ans" || "$ans" =~ ^[Yy] ]] || exit 1
   fi
@@ -446,6 +447,7 @@ else
 fi
 info "Log:         $LOG"
 if [[ $ASSUME_YES -ne 1 ]]; then
+  [[ -t 0 ]] || die "no terminal to ask on; pass -y to run without questions"
   read -r -p "Continue? [Y/n] " ans
   [[ -z "$ans" || "$ans" =~ ^[Yy] ]] || exit 1
 fi
@@ -486,6 +488,7 @@ if [[ $MODE == update || $MODE == upgrade ]]; then
         exit 3
       fi
       if [[ $ASSUME_YES -ne 1 ]]; then
+        [[ -t 0 ]] || die "no terminal to confirm the upgrade on; pass -y to run without questions"
         read -r -p "    This upgrade applies breaking migrations. Type UPGRADE to continue: " ans
         [[ "$ans" == UPGRADE ]] || { write_status failed "Upgrade not confirmed" false; exit 1; }
       fi

@@ -320,7 +320,7 @@ func TestRollback(t *testing.T) {
 	got := fr.find("systemd-run")
 	want := []string{"systemd-run", "--unit", "simplenas-update", "--collect", "--quiet",
 		"-p", "StandardOutput=append:/var/log/simplenas-install.log", "-p", "StandardError=append:/var/log/simplenas-install.log",
-		"/bin/bash", filepath.Join(m.ShareDir, "install.sh"), "--rollback", "--status-file", StatusPath(m.stateDir)}
+		"/bin/bash", filepath.Join(m.ShareDir, "install.sh"), "--rollback", "-y", "--status-file", StatusPath(m.stateDir)}
 	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("argv:\n got %q\nwant %q", got, want)
 	}

@@ -211,6 +211,9 @@ binary | host | migrating | restarting | done | failed | upgrade_required |
 rolled_back`. `ok` ist `true`/`false` nur in Endzuständen. Der Daemon
 liest die Datei für `GET /api/v1/system/update`; ein Lauf gilt als aktiv,
 solange die transiente Unit `simplenas-update.service` existiert.
+`GET /api/v1/public/update` liefert `current` und `status` ohne Sitzung:
+der Neustart des Dienstes verwirft alle Sitzungen, und die Oberfläche
+muss das Ende des Laufs trotzdem anzeigen können (danach neu anmelden).
 
 ### 5.4 Start aus der Oberfläche
 

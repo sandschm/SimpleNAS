@@ -545,7 +545,7 @@ func (m *Manager) Rollback(ctx context.Context) error {
 	if script == "" {
 		return fmt.Errorf("%w: no install.sh found under %s or %s", ErrNoRollback, filepath.Join(m.updateDir(), CurrentDirName), m.ShareDir)
 	}
-	args := m.systemdRunArgs(script, "--rollback", "--status-file", StatusPath(m.stateDir))
+	args := m.systemdRunArgs(script, "--rollback", "-y", "--status-file", StatusPath(m.stateDir))
 	m.log.Info("starting rollback in transient unit", "unit", UpdateUnit, "script", script)
 	if _, err := m.runner.Run(ctx, args[0], args[1:]...); err != nil {
 		return fmt.Errorf("start %s: %w", UpdateUnit, err)

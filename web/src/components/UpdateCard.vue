@@ -7,7 +7,7 @@ import { confirmDialog } from '@/composables/confirm'
 import { apiErrorText, currentLocale } from '@/i18n'
 import { fmtDate } from '@/utils'
 import {
-  canInstall, canRollback, isBusy, isDoneApplied, isTerminal, needsUpgradeConfirm, phaseLabelKey, resultKind, type UpdateView,
+  canInstall, canRollback, isBusy, isDoneApplied, isTerminal, needsUpgradeConfirm, phaseLabelKey, resultKind, type UpdateStatus, type UpdateView,
 } from '@/lib/updateState'
 import { RefreshCw, Download, Upload, TriangleAlert, CircleCheck, ExternalLink, History, RotateCw } from 'lucide-vue-next'
 
@@ -30,7 +30,14 @@ const showResult = computed(() => !!view.value && isTerminal(status.value) && !(
 
 async function load(silent = false) {
   try {
-    view.value = await api.get('/system/update')
+    if (silent && busy.value && view.value) {
+      // install.sh restarts the daemon, which drops every session: while a run
+      // is active we poll the public status so the result still arrives.
+      const pub = await api.get<{ current: string; status: UpdateStatus }>('/public/update')
+      view.value = { ...view.value, current: pub.current, status: pub.status }
+    } else {
+      view.value = await api.get('/system/update')
+    }
   } catch (e) {
     // During the "restarting" phase the daemon is briefly away; keep polling quietly.
     if (!silent) toast.error(apiErrorText(e))

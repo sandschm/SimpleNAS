@@ -21,6 +21,14 @@ func (s *Server) handlePublicInfo(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handlePublicUpdate exposes the progress of a running update or rollback
+// without a session: install.sh restarts the daemon, which drops all
+// sessions, and the UI still has to show how the run ended.
+func (s *Server) handlePublicUpdate(w http.ResponseWriter, r *http.Request) {
+	v := s.update.View(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"current": v.Current, "status": v.Status})
+}
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`

@@ -38,6 +38,13 @@ func TestPublicInfoAndHeaders(t *testing.T) {
 	if resp.Header.Get("X-Frame-Options") != "DENY" {
 		t.Errorf("api frame header: %q", resp.Header.Get("X-Frame-Options"))
 	}
+	resp, _ = http.Get(srv.URL + "/api/v1/public/update")
+	var pu map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&pu)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || pu["current"] != "v0.3.0-test" || pu["status"].(map[string]any)["phase"] != "idle" {
+		t.Fatalf("public update: %d %v", resp.StatusCode, pu)
+	}
 	s.SetMaintenance("upgrade_required")
 	resp, _ = http.Get(srv.URL + "/api/v1/public/info")
 	_ = json.NewDecoder(resp.Body).Decode(&info)
