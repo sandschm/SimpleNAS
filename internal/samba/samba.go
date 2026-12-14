@@ -30,6 +30,10 @@ type Share struct {
 	RecycleBin  bool
 	Xattr       bool // filesystem supports extended attributes
 	PosixACL    bool
+	// Extra holds sanitized "key = value" lines contributed by plugins (and
+	// "# comment" markers). "vfs objects" entries are merged into the
+	// module list ahead of the core modules; other lines are appended.
+	Extra []string
 }
 
 // Render produces the complete smb.conf.
@@ -148,6 +152,8 @@ func Render(cfg *config.Config, shares []Share) string {
 		if s.RecycleBin {
 			vfs = append(vfs, "recycle")
 		}
+		extraVFS, extraLines := splitExtra(s.Extra)
+		vfs = mergeModules(extraVFS, vfs)
 		w("   vfs objects = %s", strings.Join(vfs, " "))
 		if s.RecycleBin {
 			w("   recycle:repository = .recycle/%%U")
@@ -163,8 +169,43 @@ func Render(cfg *config.Config, shares []Share) string {
 				w("   fruit:time machine max size = %dG", s.TMMaxGB)
 			}
 		}
+		for _, l := range extraLines {
+			w("   %s", l)
+		}
 	}
 	return b.String()
+}
+
+// splitExtra separates "vfs objects = a b" lines (returned as module names)
+// from the other extra lines.
+func splitExtra(extra []string) (modules []string, lines []string) {
+	for _, l := range extra {
+		t := strings.TrimSpace(l)
+		if t == "" {
+			continue
+		}
+		if k, v, ok := strings.Cut(t, "="); ok && strings.Join(strings.Fields(strings.ToLower(k)), " ") == "vfs objects" {
+			modules = append(modules, strings.Fields(v)...)
+			continue
+		}
+		lines = append(lines, t)
+	}
+	return modules, lines
+}
+
+// mergeModules puts plugin modules first (they must see the request before
+// fruit/streams_xattr/recycle rewrite it) and drops duplicates.
+func mergeModules(first, then []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range append(append([]string{}, first...), then...) {
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	return out
 }
 
 func yesno(v bool) string {

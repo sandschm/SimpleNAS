@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Example plugin</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 1rem; color: inherit; background: transparent; }
+  h2 { margin: 0 0 .5rem; font-size: 1.1rem; }
+  pre { background: rgba(127,127,127,.12); padding: .75rem; border-radius: .5rem; overflow: auto; font-size: .85rem; }
+  .muted { opacity: .7; font-size: .9rem; }
+  button { padding: .4rem .8rem; border-radius: .5rem; border: 1px solid rgba(127,127,127,.4); background: transparent; color: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+  <h2>Example plugin</h2>
+  <p class="muted">Diese Seite liefert das Plugin selbst aus (<code>ui/index.html</code>). Sie spricht über <code>/api/v1/plugins/example/api/…</code> mit dem Plugin-Prozess; der Kern prüft die Anmeldung und reicht die Identität weiter.</p>
+  <p><button id="reload">Status laden</button> <button id="shares">Freigaben laden</button></p>
+  <pre id="out">…</pre>
+<script>
+  const out = document.getElementById('out')
+  async function load(path) {
+    out.textContent = 'lädt…'
+    try {
+      const res = await fetch('/api/v1/plugins/example/api' + path, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+      out.textContent = JSON.stringify(await res.json(), null, 2)
+    } catch (e) { out.textContent = String(e) }
+  }
+  document.getElementById('reload').onclick = () => load('/status')
+  document.getElementById('shares').onclick = () => load('/shares')
+  load('/status')
+</script>
+</body>
+</html>

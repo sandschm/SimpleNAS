@@ -21,6 +21,7 @@ import (
 	"simplenas/internal/storage"
 	"simplenas/internal/system"
 	"simplenas/internal/sysutil"
+	"simplenas/pkg/pluginapi"
 )
 
 const docName = "shares"
@@ -34,6 +35,63 @@ type Service struct {
 	usersGID func() int
 
 	OnApply func(err error) // optional hook for logging
+	// OnChange is called after a share was created, updated or deleted
+	// (action: created|updated|deleted); used to notify plugins.
+	OnChange func(action string, sh *Share)
+	// Plugins validates per-plugin share options and contributes smb.conf
+	// fragments; nil means no plugin support.
+	Plugins PluginHook
+}
+
+// PluginHook is implemented by the plugin manager.
+type PluginHook interface {
+	ValidateShareOptions(opts map[string]map[string]any) (map[string]map[string]any, error)
+	ShareFragments(ctx context.Context, share pluginapi.ShareInfo, opts map[string]map[string]any) []string
+}
+
+// Info converts a share to the representation plugins see.
+func Info(sh *Share) pluginapi.ShareInfo {
+	return pluginapi.ShareInfo{
+		ID: sh.ID, Name: sh.Name, Path: sh.Path, Comment: sh.Comment, Enabled: sh.Enabled,
+		SMB: sh.SMB, NFS: sh.NFS, MountID: sh.MountID, GuestOK: sh.GuestOK, RecycleBin: sh.RecycleBin,
+	}
+}
+
+func (s *Service) changed(action string, sh *Share) {
+	if s.OnChange != nil {
+		s.OnChange(action, sh)
+	}
+}
+
+// validatePluginOptions coerces the plugin options of a spec.
+func (s *Service) validatePluginOptions(spec *Spec) error {
+	if spec.Plugins == nil {
+		return nil
+	}
+	for id := range spec.Plugins {
+		if !pluginapi.ValidID(id) {
+			return fmt.Errorf("%w: bad plugin id %q", ErrBadOption, id)
+		}
+	}
+	if s.Plugins == nil {
+		return nil
+	}
+	opts, err := s.Plugins.ValidateShareOptions(spec.Plugins)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrBadOption, err)
+	}
+	if opts == nil {
+		opts = map[string]map[string]any{}
+	}
+	spec.Plugins = opts
+	return nil
+}
+
+func (s *Service) fragments(ctx context.Context, sh *Share) []string {
+	if s.Plugins == nil {
+		return nil
+	}
+	return s.Plugins.ShareFragments(ctx, Info(sh), sh.Plugins)
 }
 
 // New creates a service.
@@ -127,6 +185,9 @@ func (s *Service) validate(spec *Spec, list []*Share, selfID string) error {
 		return ErrBadPath
 	}
 	spec.Comment = cleanText(spec.Comment)
+	if err := s.validatePluginOptions(spec); err != nil {
+		return err
+	}
 	if len(spec.ACL) > 0 && s.ldap != nil {
 		users, err := s.ldap.ListUsers()
 		if err != nil {
@@ -218,7 +279,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*Share, error) {
 		GuestOK: spec.GuestOK, GuestAccess: spec.GuestAccess, ACL: spec.ACL,
 		SMB: boolOr(spec.SMB, true), NFS: spec.NFS, NFSClients: spec.NFSClients,
 		TimeMachine: spec.TimeMachine, TMMaxGB: spec.TMMaxGB, RecycleBin: spec.RecycleBin,
-		MountID: spec.MountID, Created: now, Updated: now,
+		MountID: spec.MountID, Plugins: compactOptions(spec.Plugins), Created: now, Updated: now,
 	}
 	sh.Normalize()
 	list = append(list, sh)
@@ -227,7 +288,23 @@ func (s *Service) Create(ctx context.Context, spec Spec) (*Share, error) {
 	}
 	err = joinErr(s.applyPermissions(ctx, sh, spec.ApplyACL), s.apply(ctx, list))
 	s.enrich(sh)
+	s.changed("created", sh)
 	return sh, err
+}
+
+// compactOptions drops empty plugin maps so the document stays small.
+func compactOptions(in map[string]map[string]any) map[string]map[string]any {
+	var out map[string]map[string]any
+	for id, vals := range in {
+		if len(vals) == 0 {
+			continue
+		}
+		if out == nil {
+			out = map[string]map[string]any{}
+		}
+		out[id] = vals
+	}
+	return out
 }
 
 // Update modifies a share.
@@ -268,6 +345,9 @@ func (s *Service) Update(ctx context.Context, id string, spec Spec) (*Share, err
 	sh.NFS, sh.NFSClients = spec.NFS, spec.NFSClients
 	sh.TimeMachine, sh.TMMaxGB, sh.RecycleBin = spec.TimeMachine, spec.TMMaxGB, spec.RecycleBin
 	sh.MountID = spec.MountID
+	if spec.Plugins != nil {
+		sh.Plugins = compactOptions(spec.Plugins)
+	}
 	sh.Updated = time.Now()
 	sh.Normalize()
 	if err := s.save(list); err != nil {
@@ -275,6 +355,7 @@ func (s *Service) Update(ctx context.Context, id string, spec Spec) (*Share, err
 	}
 	err = joinErr(s.applyPermissions(ctx, sh, spec.ApplyACL), s.apply(ctx, list))
 	s.enrich(sh)
+	s.changed("updated", sh)
 	return sh, err
 }
 
@@ -308,11 +389,14 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if idx < 0 {
 		return ErrNotFound
 	}
+	removed := list[idx]
 	list = append(list[:idx], list[idx+1:]...)
 	if err := s.save(list); err != nil {
 		return err
 	}
-	return s.apply(ctx, list)
+	err = s.apply(ctx, list)
+	s.changed("deleted", removed)
+	return err
 }
 
 // DeleteByMount removes all shares that reference a mount (or live under
@@ -390,6 +474,7 @@ func (s *Service) apply(ctx context.Context, list []*Share) error {
 				ReadUsers: roU, WriteUsers: rwU, ReadGroups: roG, WriteGroups: rwG,
 				TimeMachine: sh.TimeMachine, TMMaxGB: sh.TMMaxGB, RecycleBin: sh.RecycleBin,
 				Xattr: storage.SupportsXattr(fstype), PosixACL: storage.SupportsPosixACL(fstype),
+				Extra: s.fragments(ctx, sh),
 			})
 		}
 		if sh.NFS {

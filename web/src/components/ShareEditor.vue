@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/api'
 import { toast } from '@/composables/toast'
@@ -7,6 +7,10 @@ import { apiErrorText } from '@/i18n'
 import Modal from '@/components/ui/Modal.vue'
 import ToggleRow from '@/components/ui/ToggleRow.vue'
 import PathPicker from '@/components/ui/PathPicker.vue'
+import SchemaForm from '@/components/SchemaForm.vue'
+import { plugins } from '@/store/plugins'
+import { defaults, prepareForSave, validate, type Values } from '@/lib/schemaForm'
+import { pluginIcon } from '@/lib/pluginIcons'
 import { Plus, Trash2, FolderSearch, TriangleAlert } from 'lucide-vue-next'
 
 const props = defineProps<{ share?: any; presetPath?: string; presetMount?: string; presetName?: string }>()
@@ -36,9 +40,19 @@ const form = reactive({
   mount_id: props.share?.mount_id || props.presetMount || '',
   create_dir: true,
   apply_acl_recursive: false,
+  // Per-plugin share options: { pluginId: { optionKey: value } }. Keys of plugins that are not enabled right now are kept as they are.
+  plugins: (props.share?.plugins ? JSON.parse(JSON.stringify(props.share.plugins)) : {}) as Record<string, Values>,
 })
+const showPluginErrors = ref(false)
+
+// Enabled plugins that declare share options get their own section in the editor.
+const pluginSections = computed(() => plugins.withShareOptions)
+watch(pluginSections, (secs) => {
+  for (const p of secs) form.plugins[p.id] = { ...defaults(p.share_options || []), ...(form.plugins[p.id] || {}) }
+}, { immediate: true })
 
 onMounted(async () => {
+  plugins.load().catch(() => { /* no plugin section then */ })
   try {
     ;[users.value, groups.value, mounts.value] = await Promise.all([api.get('/users'), api.get('/groups'), api.get('/storage/mounts')])
   } catch (e) {
@@ -60,6 +74,19 @@ function addAcl() {
   form.acl.push({ subject: free?.id || '', access: 'rw' })
 }
 async function save() {
+  // Validate the option blocks of enabled plugins; blocks of disabled plugins pass through untouched.
+  const pluginsBody: Record<string, Values> = { ...form.plugins }
+  let invalid = false
+  for (const p of pluginSections.value) {
+    const fields = p.share_options || []
+    if (Object.keys(validate(fields, form.plugins[p.id] || {})).length) invalid = true
+    pluginsBody[p.id] = prepareForSave(fields, form.plugins[p.id] || {})
+  }
+  if (invalid) {
+    showPluginErrors.value = true
+    toast.error(t('plugins.fixErrors'))
+    return
+  }
   busy.value = true
   try {
     const body = {
@@ -68,6 +95,7 @@ async function save() {
       acl: form.acl.filter((a) => a.subject), smb: form.smb, nfs: form.nfs, nfs_clients: form.nfs_clients.filter((c) => c.host),
       time_machine: form.time_machine, time_machine_max_gb: Number(form.time_machine_max_gb) || 0, recycle_bin: form.recycle_bin,
       mount_id: form.mount_id, create_dir: form.create_dir, apply_acl_recursive: form.apply_acl_recursive,
+      plugins: pluginsBody,
     }
     const r = props.share ? await api.put(`/shares/${props.share.id}`, body) : await api.post('/shares', body)
     if (r.warning) toast.warning(t('shares.warning', { msg: r.warning }))
@@ -128,6 +156,15 @@ async function save() {
         <ToggleRow v-model="form.recycle_bin" :title="t('shares.recycle')" :desc="t('shares.recycleHint')" />
         <ToggleRow v-model="form.browseable" :title="t('shares.browseable')" />
         <ToggleRow v-model="form.enabled" :title="t('shares.enabled')" />
+      </div>
+
+      <div v-if="pluginSections.length">
+        <div class="label mb-1">{{ t('plugins.shareOptions') }}</div>
+        <div class="hint mb-1">{{ t('plugins.shareOptionsHint') }}</div>
+        <div v-for="p in pluginSections" :key="p.id" class="card" style="padding: 0.8rem; margin: 0.4rem 0">
+          <div class="flex mb-1"><component :is="pluginIcon(p.nav?.icon)" width="16" height="16" style="color: var(--accent)" /><span class="bold">{{ p.name }}</span> <span class="badge">{{ p.version }}</span></div>
+          <SchemaForm v-if="form.plugins[p.id]" v-model="form.plugins[p.id]" :fields="p.share_options || []" :show-all-errors="showPluginErrors" />
+        </div>
       </div>
     </form>
     <template #footer>

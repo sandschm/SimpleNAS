@@ -26,6 +26,7 @@ type Config struct {
 	LocalAdmin LocalAdminConfig `yaml:"local_admin"`
 	Session    SessionConfig    `yaml:"session"`
 	Services   ServicesConfig   `yaml:"services"`
+	Update     UpdateConfig     `yaml:"update"`
 
 	path string
 }
@@ -106,6 +107,16 @@ type ServicesConfig struct {
 	Optional []string `yaml:"optional"`
 }
 
+// UpdateConfig controls where releases and plugins come from.
+type UpdateConfig struct {
+	Source        string `yaml:"source"`         // github | none
+	GitHubRepo    string `yaml:"github_repo"`    // owner/repo
+	Channel       string `yaml:"channel"`        // stable | prerelease
+	Check         bool   `yaml:"check"`          // daily check via the scheduler
+	AutoInstall   bool   `yaml:"auto_install"`   // install updates (never upgrades) automatically
+	PluginCatalog string `yaml:"plugin_catalog"` // URL of the plugin catalog JSON, optional
+}
+
 // Default returns a configuration populated with sensible defaults.
 func Default() *Config {
 	host, _ := os.Hostname()
@@ -172,6 +183,7 @@ func Default() *Config {
 			"cups", "cups-browsed", "triggerhappy", "snapd", "avahi-daemon",
 			"nfs-server", "smbd", "nmbd", "wsdd-server", "wsdd", "docker", "slapd", "sssd",
 		}},
+		Update: UpdateConfig{Source: "github", GitHubRepo: "simplenas/simplenas", Channel: "stable", Check: true},
 	}
 }
 
@@ -256,6 +268,16 @@ func (c *Config) Validate() error {
 	}
 	if !filepath.IsAbs(c.LDAP.HomeBase) {
 		return fmt.Errorf("ldap.home_base must be an absolute path")
+	}
+	switch c.Update.Source {
+	case "", "github", "none":
+	default:
+		return fmt.Errorf("update.source must be github or none")
+	}
+	switch c.Update.Channel {
+	case "", "stable", "prerelease":
+	default:
+		return fmt.Errorf("update.channel must be stable or prerelease")
 	}
 	return nil
 }

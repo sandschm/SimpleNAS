@@ -178,6 +178,11 @@ func uptimeSeconds() float64 {
 	return v
 }
 
+// MemoryTotalMB returns the installed RAM in MB (0 when unknown).
+func MemoryTotalMB() int {
+	return int(readMeminfo()["MemTotal"] / 1024)
+}
+
 func readMeminfo() map[string]uint64 {
 	m := map[string]uint64{}
 	f, err := os.Open("/proc/meminfo")

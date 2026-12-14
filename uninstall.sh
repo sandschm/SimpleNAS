@@ -64,9 +64,40 @@ else
 fi
 if [[ $YES -ne 1 ]]; then read -r -p "Continue? [y/N] " a; [[ "$a" =~ ^[Yy] ]] || exit 1; fi
 
+step "Removing plugins"
+# The daemon knows how to run the plugins' own uninstall hooks; after that
+# (or when the binary is too old or broken) the host is cleaned by hand.
+if [[ -x "$BIN" ]]; then
+  if ! "$BIN" -config "$CONF" plugin uninstall --all --purge 2>&1 | sed 's/^/    /'; then
+    echo "    ! 'simplenas plugin uninstall --all --purge' failed; removing plugin files and units by hand"
+  fi
+fi
+# Units a plugin created through the core API carry a marker in [Unit].
+for unit in /etc/systemd/system/*.service /etc/systemd/system/*.timer /etc/systemd/system/*.socket /etc/systemd/system/*.path /etc/systemd/system/*.mount; do
+  [[ -f "$unit" ]] || continue
+  grep -q '^X-SimpleNAS-Plugin=' "$unit" || continue
+  name="$(basename "$unit")"
+  systemctl disable --now "$name" 2>/dev/null || true
+  rm -f "$unit"
+  echo "    removed plugin unit $name"
+done
+rm -rf /usr/lib/simplenas /run/simplenas
+if [[ $PURGE -eq 1 ]]; then
+  rm -rf "$CONF_DIR/plugins" "$STATE_DIR/plugins"
+  echo "    removed plugin packages, sockets, secrets and data"
+else
+  echo "    removed plugin packages and sockets (settings and data kept for a reinstall; --purge removes them)"
+fi
+systemctl daemon-reload
+
 step "Stopping SimpleNAS"
+# A transient update unit (install.sh --update started from the web UI) must not keep running.
+systemctl stop simplenas-update.service 2>/dev/null || true
+systemctl reset-failed simplenas-update.service 2>/dev/null || true
 systemctl disable --now simplenas 2>/dev/null || true
-rm -f /etc/systemd/system/simplenas.service "$BIN"
+rm -f /etc/systemd/system/simplenas.service "$BIN" "$BIN.prev" "$BIN.failed"
+# install.sh keeps copies of itself for the web UI's rollback/uninstall buttons.
+rm -rf /usr/local/share/simplenas
 
 # Accounts install.sh took over into the directory come back as local accounts,
 # with the passwd/shadow lines (and so the passwords) from before the installation.
@@ -212,8 +243,10 @@ if [[ $PURGE -eq 1 ]]; then
   # Samba keeps the LDAP admin password and the domain SID in secrets.tdb.
   rm -f /var/lib/samba/private/secrets.tdb /var/lib/samba/private/passdb.tdb
   systemctl try-restart smbd nmbd 2>/dev/null || true
+  # Backups and downloaded release archives go with the state.
+  rm -rf "$STATE_DIR/backups" "$STATE_DIR/update"
   rm -rf "$CONF_DIR" "$STATE_DIR"
-  echo "    removed $CONF_DIR, $STATE_DIR, the LDAP database and Samba's directory secrets"
+  echo "    removed $CONF_DIR, $STATE_DIR (including backups and update archives), the LDAP database and Samba's directory secrets"
 fi
 if [[ $REMOVE_PKGS -eq 1 ]]; then
   step "Removing packages"

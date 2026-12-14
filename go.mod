@@ -4,6 +4,7 @@ go 1.25
 
 require (
 	github.com/go-ldap/ldap/v3 v3.4.8
+	github.com/robfig/cron/v3 v3.0.1
 	golang.org/x/crypto v0.31.0
 	gopkg.in/yaml.v3 v3.0.1
 )

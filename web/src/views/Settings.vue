@@ -1,16 +1,22 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, computed } from 'vue'
+import { onMounted, reactive, ref, computed, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/api'
 import { toast } from '@/composables/toast'
 import { confirmDialog } from '@/composables/confirm'
 import { apiErrorText, currentLocale } from '@/i18n'
-import { fmtDate } from '@/utils'
+import { fmtDate, fmtBytes } from '@/utils'
 import ToggleRow from '@/components/ui/ToggleRow.vue'
-import { Save, RefreshCw, Download, Upload, Power, RotateCw, ShieldCheck, TriangleAlert, Play, Square, Info, Monitor, Apple, Laptop, FolderOpen, KeyRound } from 'lucide-vue-next'
+import UpdateCard from '@/components/UpdateCard.vue'
+import { Save, RefreshCw, Download, Upload, Power, RotateCw, ShieldCheck, TriangleAlert, Play, Square, Info, Monitor, Apple, Laptop, FolderOpen, KeyRound, Archive, Plus, Trash2 } from 'lucide-vue-next'
 
 const { t } = useI18n()
-const tab = ref<'general' | 'web' | 'services' | 'clients' | 'system'>('general')
+const route = useRoute()
+type Tab = 'general' | 'web' | 'services' | 'clients' | 'system' | 'update'
+const tabs: Tab[] = ['general', 'web', 'services', 'clients', 'system', 'update']
+const initialTab = tabs.find((x) => x === route.query.tab) || 'general'
+const tab = ref<Tab>(initialTab)
 const s = ref<any>(null)
 const info = ref<any>(null)
 const tls = ref<any>(null)
@@ -21,6 +27,9 @@ const homes = reactive({ base: '', move: true })
 const la = reactive({ enabled: true, username: 'admin', password: '' })
 const certFile = ref<File | null>(null)
 const keyFile = ref<File | null>(null)
+const backups = ref<any[]>([])
+const backupReason = ref('')
+const backupBusy = ref(false)
 
 async function load() {
   try {
@@ -32,7 +41,19 @@ async function load() {
 }
 async function loadTls() { try { tls.value = await api.get('/settings/tls') } catch (e) { toast.error(apiErrorText(e)) } }
 async function loadServices() { try { services.value = await api.get('/system/services') } catch (e) { toast.error(apiErrorText(e)) } }
-onMounted(async () => { await load(); loadTls(); loadServices() })
+onMounted(async () => { await load(); loadTls(); loadServices(); if (tab.value === 'update') loadBackups() })
+watch(tab, (x) => { if (x === 'update') loadBackups() })
+
+async function loadBackups() { try { backups.value = (await api.get('/system/backups')).backups || [] } catch (e) { toast.error(apiErrorText(e)) } }
+async function createBackup() {
+  backupBusy.value = true
+  try { await api.post('/system/backups', backupReason.value.trim() ? { reason: backupReason.value.trim() } : {}); backupReason.value = ''; toast.success(t('backups.created')); await loadBackups() } catch (e) { toast.error(apiErrorText(e)) } finally { backupBusy.value = false }
+}
+async function deleteBackup(b: any) {
+  const r = await confirmDialog({ title: t('common.delete'), message: t('backups.deleteConfirm', { name: b.name }), danger: true, confirmText: t('common.delete') })
+  if (!r.ok) return
+  try { await api.del(`/system/backups/${encodeURIComponent(b.name)}`); toast.success(t('backups.deleted')); await loadBackups() } catch (e) { toast.error(apiErrorText(e)) }
+}
 
 async function save(part: any) {
   busy.value = true
@@ -98,6 +119,7 @@ const ex = computed(() => {
     <button :class="{ active: tab === 'services' }" @click="tab = 'services'">{{ t('settings.tabServices') }}</button>
     <button :class="{ active: tab === 'clients' }" @click="tab = 'clients'">{{ t('settings.tabClients') }}</button>
     <button :class="{ active: tab === 'system' }" @click="tab = 'system'">{{ t('settings.tabSystem') }}</button>
+    <button :class="{ active: tab === 'update' }" @click="tab = 'update'">{{ t('settings.tabUpdate') }}</button>
   </div>
   <div v-if="restartRequired" class="alert warn"><TriangleAlert /><span class="grow">{{ t('common.restartRequired') }}</span><button class="btn sm" @click="power('restart-service')"><RotateCw /> {{ t('common.restartNow') }}</button></div>
 
@@ -258,6 +280,32 @@ const ex = computed(() => {
           <button class="btn" @click="power('reboot')"><RotateCw /> {{ t('settings.reboot') }}</button>
           <button class="btn danger" @click="power('shutdown')"><Power /> {{ t('settings.shutdown') }}</button>
         </div>
+      </div>
+    </div>
+  </template>
+
+  <template v-else-if="tab === 'update'">
+    <div class="grid grid-2">
+      <UpdateCard />
+      <div class="card">
+        <div class="card-head"><h2><Archive /> {{ t('backups.title') }}</h2><button class="btn sm ghost" @click="loadBackups"><RefreshCw /></button></div>
+        <p class="small muted">{{ t('backups.hint') }}</p>
+        <div class="flex mt-2">
+          <input v-model="backupReason" type="text" class="grow" :placeholder="t('backups.reason')" maxlength="120" @keydown.enter.prevent="createBackup" />
+          <button class="btn primary" :disabled="backupBusy" @click="createBackup"><Plus /> {{ t('backups.create') }}</button>
+        </div>
+        <div v-if="backups.length" class="mt-2">
+          <div v-for="b in backups" :key="b.name" class="list-item" style="padding: 0.6rem 0.2rem">
+            <Archive width="16" height="16" class="muted" style="flex: none" />
+            <div class="grow">
+              <div class="mono small truncate" :title="b.path">{{ b.name }}</div>
+              <div class="xs muted">{{ fmtDate(b.created, currentLocale()) }} · {{ fmtBytes(b.size) }} · {{ b.version }}<template v-if="b.reason"> · {{ t('backups.reasonLabel') }}: {{ b.reason }}</template><template v-if="b.has_ldap"> · {{ t('backups.withLdap') }}</template></div>
+            </div>
+            <a class="btn sm icon ghost" :href="api.url('/system/backups/' + encodeURIComponent(b.name))" download :title="t('common.download')"><Download /></a>
+            <button class="btn sm icon ghost danger-text" :title="t('common.delete')" @click="deleteBackup(b)"><Trash2 /></button>
+          </div>
+        </div>
+        <div v-else class="empty small">{{ t('backups.none') }}</div>
       </div>
     </div>
   </template>

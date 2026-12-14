@@ -53,8 +53,10 @@ type Share struct {
 	TMMaxGB     int         `json:"time_machine_max_gb"`
 	RecycleBin  bool        `json:"recycle_bin"`
 	MountID     string      `json:"mount_id,omitempty"`
-	Created     time.Time   `json:"created"`
-	Updated     time.Time   `json:"updated"`
+	// Plugins holds per-plugin share options: plugin id -> option key -> value.
+	Plugins map[string]map[string]any `json:"plugins,omitempty"`
+	Created time.Time                 `json:"created"`
+	Updated time.Time                 `json:"updated"`
 
 	// live
 	FSType   string `json:"fstype,omitempty"`
@@ -83,6 +85,8 @@ type Spec struct {
 	MountID     string      `json:"mount_id"`
 	CreateDir   bool        `json:"create_dir"`
 	ApplyACL    bool        `json:"apply_acl_recursive"`
+	// Plugins: per-plugin share options; nil leaves the stored options as they are.
+	Plugins map[string]map[string]any `json:"plugins"`
 }
 
 var (
@@ -98,6 +102,7 @@ var (
 	ErrNameTaken   = errors.New("share name already used")
 	ErrBadPath     = errors.New("path not allowed")
 	ErrBadSubject  = errors.New("unknown ACL subject")
+	ErrBadOption   = errors.New("invalid plugin option")
 )
 
 // ValidName checks a share name.

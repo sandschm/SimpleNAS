@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"simplenas/pkg/pluginapi"
 
 	"simplenas/internal/ldap"
 )
@@ -83,6 +84,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("prune share ACLs", "user", name, "err", err)
 	}
 	s.log.Info("user deleted", "user", name, "home_deleted", deleteHome, "by", p.Username)
+	s.emit(pluginapi.EventUserDeleted, map[string]any{"username": name})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

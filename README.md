@@ -17,6 +17,9 @@ Leichtgewichtiges NAS für den Raspberry Pi 4/5 mit zentraler Benutzerverwaltung
 - **Docker** (`docker.io` + Compose aus den Distributionspaketen): Container-Übersicht nach Compose-Projekten, Start/Stopp/Neustart, Logs. Die Docker-Gruppe ist die LDAP-Gruppe `nas-docker`.
 - **Web-UI** per HTTP und HTTPS (eigene CA, Zertifikat-Upload), Deutsch/Englisch, hell/dunkel, Dashboard mit CPU/RAM/Temperatur/Netz/Speicher, Dienste-Verwaltung, Neustart/Herunterfahren.
 - **Systemoptimierung**: Bluetooth, WLAN, ModemManager, CUPS, snapd, cloud-init, triggerhappy werden bei der Installation abgeschaltet (einzeln abwählbar).
+- **Plugins** als eigene Prozesse: unabhängig installierbar (Upload, Katalog, CLI), mit eigenen Einstellungen, planbaren Jobs, Freigabe-Optionen (smb.conf-Fragmente) und eigener Seite. Go-SDK unter `pkg/pluginsdk`, Anleitung in [docs/plugins.md](docs/plugins.md).
+- **Update und Upgrade** aus der Oberfläche oder per `install.sh --update`: GitHub-Releases oder Archiv-Upload, Prüfsumme, Backup vor jedem Update, Migrationen mit Schranke für Breaking Changes, Rollback.
+- **Scheduler** im Dienst: Cron-Zeitpläne für Kern-Jobs (Update-Prüfung, Backup) und Plugin-Jobs, mit Lauf-Historie (API `/api/v1/schedules`).
 
 ## Voraussetzungen
 
@@ -60,7 +63,21 @@ Wichtige Optionen (`./install.sh --help` zeigt alle):
 | `--no-docker`, `--with-zfs`, `--no-zfs` | Komponenten an/aus |
 | `-y` | ohne Rückfrage |
 
-Am Ende zeigt das Skript URL, Notfall-Admin-Passwort, LDAP-Basis und CA-Pfad. Das Skript ist idempotent: nach `git pull` einfach erneut ausführen (Updates).
+Am Ende zeigt das Skript URL, Notfall-Admin-Passwort, LDAP-Basis und CA-Pfad. Das Skript ist idempotent; auf einer bestehenden Installation läuft es automatisch im Update-Modus (siehe unten).
+
+### Update und Upgrade
+
+Ein **Update** ist ein neues Binary gleicher Major-Version, ein **Upgrade** enthält Migrationen mit Breaking Changes (oder einen Major-Wechsel) und verlangt eine ausdrückliche Bestätigung. Alle Wege laufen über denselben Pfad `install.sh --update`:
+
+```bash
+sudo ./install.sh --update [-y]      # bestehende Installation aktualisieren (Rückfragen entfallen)
+sudo ./install.sh --upgrade [-y]     # erlaubt Breaking-Migrationen
+sudo ./install.sh --rollback         # voriges Binary und Sicherung des letzten Updates zurück
+sudo ./install.sh --repair           # Host-Konfiguration neu anwenden, Binary bleibt
+make deploy HOST=pi@nas.local        # vom Entwicklungsrechner: rsync + install.sh (erkennt den Update-Modus)
+```
+
+Ablauf: Version vergleichen, anstehende Migrationen planen (`simplenas migrate --plan`), Sicherung anlegen (`/var/lib/simplenas/backups/`), Pakete abgleichen, Binary tauschen (`simplenas.prev` bleibt), Host-Konfiguration erneut anwenden, Migrationen ausführen, Dienst neu starten und prüfen; antwortet der Dienst nicht, erfolgt automatisch der Rollback. In der Oberfläche unter *Einstellungen → Update & Backups*: Release prüfen (GitHub-Releases, `update:` in `config.yaml`), *Update installieren* oder *Upgrade installieren*, Archiv hochladen, Rollback, Sicherungen anlegen und herunterladen. Die Oberfläche startet dafür `install.sh` als transiente systemd-Unit und zeigt den Fortschritt aus `/var/lib/simplenas/update/status.json`. Details: [docs/architecture.md](docs/architecture.md) Abschnitt 5 und [docs/release.md](docs/release.md).
 
 ### Erste Schritte
 
@@ -85,6 +102,19 @@ Ohne Optionen stellt das Skript zuerst die übernommenen lokalen Konten wieder h
 
 `--remove-packages` entfernt genau die Pakete, die `install.sh` auf diesem System neu installiert hat (Liste in `/etc/simplenas/installed-packages`); Docker wird dabei nur entfernt, nicht gepurgt, weil Ubuntus `docker.io`-Purge `/var/lib/docker` mit allen Images und Volumes löscht. Vorgefundene Konfigurationsdateien (`smb.conf`, `ldap.conf`, `daemon.json`) kommen aus der Sicherung `*.simplenas-orig` zurück. Home-Verzeichnisse werden nur mit `--delete-homes` gelöscht, Daten auf Laufwerken nie.
 
+## Plugins
+
+Plugins sind eigenständige Programme, die der Dienst startet und überwacht und über ein versioniertes HTTP/JSON-Protokoll auf Unix-Sockets anspricht. Sie liegen unter `/usr/lib/simplenas/plugins/<id>/`, bringen ein Manifest (`plugin.json`) mit Einstellungen, Freigabe-Optionen, Job-Arten und Navigationseintrag mit und bekommen vom Kern eine API für Freigaben, Mounts, Pakete, systemd-Units und Zeitpläne. Installation in der Oberfläche unter **Plugins** (Archiv hochladen oder aus dem Katalog `update.plugin_catalog`) oder per CLI:
+
+```bash
+sudo simplenas plugin install simplenas-plugin-example_0.1.0_linux-arm64.tar.gz --sha256 <hex>
+sudo simplenas plugin enable example
+sudo simplenas plugin list
+sudo simplenas plugin uninstall example --purge
+```
+
+Plugins laufen wie der Kern als root. Geplante Plugins: ClamAV (On-Access-Scan je Freigabe über `vfs_virusfilter`, geplante Scans, Signatur-Updates), Cloud-Sync (OneDrive, Dropbox, Google Drive, Nextcloud, iCloud über rclone in freigebbare Verzeichnisse) sowie Compose-Updates per Knopf und Zeitplan. Das Referenz-Plugin liegt unter [plugins/example](plugins/example); wie man ein Plugin schreibt, steht in [docs/plugins.md](docs/plugins.md).
+
 ## Clients anbinden
 
 - **Windows**: Explorer → *Netzlaufwerk verbinden* → `\\nas\<Freigabe>`, Anmeldung mit NAS-Benutzer. Ein Domänenbeitritt ist nicht möglich (kein Active Directory); Windows-Rechner nutzen die LDAP-Konten über SMB.
@@ -94,21 +124,24 @@ Ohne Optionen stellt das Skript zuerst die übernommenen lokalen Konten wieder h
 
 ## Architektur
 
+Die ausführliche Beschreibung (Komponenten, Dateilayout, Plugin-Protokoll, Update/Upgrade, Scheduler, Teststrategie) steht in [docs/architecture.md](docs/architecture.md).
+
 ```
 ┌───────────── Web-UI (Vue 3, de/en) ─────────────┐
 │  Dashboard · Benutzer · Freigaben · Speicher     │
-│  Dateien · Docker · Einstellungen               │
+│  Dateien · Docker · Plugins · Einstellungen     │
 └───────────────┬────────────── HTTPS/HTTP ───────┘
-                │ JSON-API /api/v1
+                │ JSON-API /api/v1   /plugins/<id>/ui
 ┌───────────────▼─────────────────────────────────┐
 │  simplenas (Go, läuft als root, systemd)        │
 │  ldap · samba · nfs · shares · storage · raid   │
-│  files · docker · tls · auth                    │
-└──┬────────┬─────────┬──────────┬────────┬───────┘
-   │        │         │          │        │
- slapd   smbd/nmbd  nfs-server  systemd  dockerd
- (LDAPS)  (ldapsam)  (exports.d) (.mount) (socket)
-   ▲
+│  files · docker · tls · auth · scheduler        │
+│  migrate · backup · update · plugins            │
+└──┬────────┬─────────┬──────────┬────────┬───┬───┘
+   │        │         │          │        │   │ unix:/run/simplenas/*.sock
+ slapd   smbd/nmbd  nfs-server  systemd  dockerd │
+ (LDAPS)  (ldapsam)  (exports.d) (.mount) (socket) ▼
+   ▲                                   Plugin-Prozesse (/usr/lib/simplenas/plugins)
  sssd (NSS/PAM auf dem Pi und auf Linux-Clients)
 ```
 
@@ -119,20 +152,26 @@ Ohne Optionen stellt das Skript zuerst die übernommenen lokalen Konten wieder h
 - **RAID**: `mdadm --create` mit Metadaten 1.2 und internem Bitmap; Arrays werden in einem markierten Block in `/etc/mdadm/mdadm.conf` gepflegt.
 - **TLS**: eigene CA unter `/etc/simplenas/tls/`; Web-UI (`server.crt`) und slapd (`ldap.crt`, Kopie unter `/etc/ldap/ssl/`) haben getrennte Zertifikate mit allen Hostnamen/IPs. Hochgeladene eigene Zertifikate betreffen nur die Web-UI; der Dienst erneuert die selbst ausgestellten Zertifikate automatisch 30 Tage vor Ablauf.
 - **Web-Sitzungen**: Cookie (HttpOnly, SameSite=Strict) plus CSRF-Header, Login-Ratenbegrenzung, lokaler Notfall-Admin mit bcrypt-Hash in `config.yaml`.
+- **Plugins**: Kindprozesse des Dienstes mit Protokoll v1 auf `/run/simplenas/plugins/<id>.sock`, Kern-API für Plugins auf `/run/simplenas/core.sock` (Token je Start). Freigabe-Optionen landen in `shares.json` unter `plugins.<id>` und werden beim Rendern als geprüfte smb.conf-Zeilen eingefügt (`vfs objects` wird gemischt, Kern-Schlüssel sind geschützt). Plugin-Zustand in `/var/lib/simplenas/plugins.json`, Einstellungen in `plugins/<id>/settings.json`.
+- **Versionen und Migrationen**: Semver-Tags im Binary (`simplenas version`), Migrations-Ledger `/var/lib/simplenas/schema.json`; nicht-breaking Migrationen laufen beim Start automatisch, breaking nur mit `--upgrade`.
+- **Scheduler**: Zeitpläne in `schedules.json`, Lauf-Historie unter `runs/`; Kern-Jobs `core.update-check`, `core.backup`, `core.prune-backups`, Plugin-Jobs `plugin.<id>.<kind>`.
 
-Wichtige Pfade: `/etc/simplenas/config.yaml` (Konfiguration), `/etc/simplenas/ldap.secret` (LDAP-Admin-Passwort), `/var/lib/simplenas/` (Freigaben/Mounts), `/var/log/simplenas-install.log`, `journalctl -u simplenas`.
+Wichtige Pfade: `/etc/simplenas/config.yaml` (Konfiguration), `/etc/simplenas/ldap.secret` (LDAP-Admin-Passwort), `/var/lib/simplenas/` (Freigaben, Mounts, Plugins, Zeitpläne, Backups), `/usr/lib/simplenas/plugins/` (Plugin-Pakete), `/var/log/simplenas-install.log`, `journalctl -u simplenas`.
 
 ## Entwicklung
 
 ```bash
-make test        # Go-Tests + Frontend-Typecheck
+make test        # Go-Tests + Frontend-Typecheck + Frontend-Unit-Tests (vitest)
+make lint        # gofmt, go vet, bash -n und shellcheck für die Skripte
 make web         # Frontend bauen (web/dist)
 make backend     # natives Binary für diese Maschine
+make release     # Pi-Binary und Release-Archiv build/simplenas_<version>_linux-arm64.tar.gz (+ SHA256SUMS)
+make plugin-example   # Beispiel-Plugin als Paket build/simplenas-plugin-example_<version>_linux-arm64.tar.gz (+ .sha256)
 make mock        # gebautes Frontend mit Mock-API unter http://localhost:8080 (Login: admin / beliebig)
 cd web && VITE_API_TARGET=http://localhost:8080 npm run dev   # Hot-Reload gegen Mock oder echten Pi
 ```
 
-CLI des Binaries: `simplenas serve | init | render | certs | hash-password | version`.
+CLI des Binaries: `simplenas serve | init | render | certs | hash-password | migrate-users | migrate | backup | update | plugin | schedule | version`.
 
 Tests ohne Pi: Loop-Devices (`losetup`) werden mit `SIMPLENAS_SHOW_LOOP=1` in der Laufwerksliste angezeigt, damit Formatieren, Mounts und RAID in einer VM geprüft werden können.
 
@@ -156,4 +195,4 @@ Tests ohne Pi: Loop-Devices (`losetup`) werden mit `SIMPLENAS_SHOW_LOOP=1` in de
 
 ## English summary
 
-SimpleNAS turns a Raspberry Pi 4/5 (Ubuntu Server 24.04 or Raspberry Pi OS Bookworm, arm64) into a small NAS with an OpenLDAP user directory, SMB/NFS shares with per-user/group permissions (Samba + POSIX ACLs), a USB drive wizard, md software RAID, remote NFS/CIFS re-sharing, a browser file manager, Docker (distribution packages) with an LDAP-managed docker group, and a ZimaOS-inspired web UI (German/English, HTTP+HTTPS). Install with `sudo ./install.sh` (or `make deploy HOST=pi@nas.local` from a workstation), remove with `sudo ./uninstall.sh [--purge]`. See the German sections above for options, client setup and architecture.
+SimpleNAS turns a Raspberry Pi 4/5 (Ubuntu Server 24.04 or Raspberry Pi OS Bookworm, arm64) into a small NAS with an OpenLDAP user directory, SMB/NFS shares with per-user/group permissions (Samba + POSIX ACLs), a USB drive wizard, md software RAID, remote NFS/CIFS re-sharing, a browser file manager, Docker (distribution packages) with an LDAP-managed docker group, and a ZimaOS-inspired web UI (German/English, HTTP+HTTPS). Plugins are separate processes installed from packages (upload, catalog or CLI) that speak a versioned HTTP/JSON protocol over Unix sockets; a Go SDK and the reference plugin live in `pkg/pluginsdk` and `plugins/example`, the authoring guide is `docs/plugins.md`. Updates come from GitHub releases or an uploaded archive and run through `install.sh --update` with a backup, migrations and automatic rollback; breaking upgrades need `--upgrade`. Install with `sudo ./install.sh` (or `make deploy HOST=pi@nas.local` from a workstation), remove with `sudo ./uninstall.sh [--purge]`. See the German sections above and `docs/architecture.md` for options, client setup and architecture.

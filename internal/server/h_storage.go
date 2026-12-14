@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"simplenas/pkg/pluginapi"
 	"sort"
 	"strings"
 
@@ -117,6 +118,7 @@ func (s *Server) handleCreateMount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("mount created", "name", mt.Name, "kind", mt.Kind, "source", mt.Source, "by", principalFrom(r).Username)
+	s.emit(pluginapi.EventMountChanged, mountEvent("added", mt.ID))
 	writeJSON(w, http.StatusCreated, mt)
 }
 
@@ -177,6 +179,7 @@ func (s *Server) handleRemoveMount(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.log.Info("mount removed", "name", removed.Name, "by", principalFrom(r).Username)
+	s.emit(pluginapi.EventMountChanged, mountEvent("removed", id))
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -212,6 +215,7 @@ func (s *Server) handleActivateMount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mt, _ := s.mounts.Get(r.Context(), r.PathValue("id"))
+	s.emit(pluginapi.EventMountChanged, mountEvent("mounted", r.PathValue("id")))
 	writeJSON(w, http.StatusOK, mt)
 }
 
@@ -221,6 +225,7 @@ func (s *Server) handleDeactivateMount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mt, _ := s.mounts.Get(r.Context(), r.PathValue("id"))
+	s.emit(pluginapi.EventMountChanged, mountEvent("unmounted", r.PathValue("id")))
 	writeJSON(w, http.StatusOK, mt)
 }
 

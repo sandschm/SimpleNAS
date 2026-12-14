@@ -2,15 +2,14 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"strings"
 
 	"simplenas/internal/auth"
 	"simplenas/internal/files"
+	"simplenas/internal/httpx"
 	"simplenas/internal/ldap"
 	"simplenas/internal/shares"
 	"simplenas/internal/storage"
@@ -21,29 +20,16 @@ import (
 const (
 	sessionCookie = "simplenas_session"
 	csrfHeader    = "X-CSRF-Token"
-	maxBody       = 1 << 20
 )
 
 type ctxKey int
 
 const sessionKey ctxKey = 1
 
-type apiError struct {
-	Error string `json:"error"`
-	Code  string `json:"code,omitempty"`
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	if v != nil {
-		_ = json.NewEncoder(w).Encode(v)
-	}
-}
+func writeJSON(w http.ResponseWriter, status int, v any) { httpx.JSON(w, status, v) }
 
 func writeError(w http.ResponseWriter, status int, code, msg string) {
-	writeJSON(w, status, apiError{Error: msg, Code: code})
+	httpx.Error(w, status, code, msg)
 }
 
 // fail maps domain errors to HTTP responses.
@@ -64,6 +50,8 @@ func fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "bad_path", err.Error())
 	case errors.Is(err, shares.ErrBadSubject):
 		writeError(w, http.StatusBadRequest, "bad_subject", err.Error())
+	case errors.Is(err, shares.ErrBadOption):
+		writeError(w, http.StatusBadRequest, "bad_plugin_option", err.Error())
 	case errors.Is(err, ldap.ErrProtected):
 		writeError(w, http.StatusForbidden, "protected", err.Error())
 	case errors.Is(err, files.ErrForbidden):
@@ -81,24 +69,9 @@ func fail(w http.ResponseWriter, err error) {
 	}
 }
 
-func badRequest(w http.ResponseWriter, msg string) {
-	writeError(w, http.StatusBadRequest, "bad_request", msg)
-}
+func badRequest(w http.ResponseWriter, msg string) { httpx.BadRequest(w, msg) }
 
-func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		if errors.Is(err, io.EOF) {
-			badRequest(w, "empty request body")
-			return false
-		}
-		badRequest(w, "invalid JSON: "+err.Error())
-		return false
-	}
-	return true
-}
+func decode(w http.ResponseWriter, r *http.Request, v any) bool { return httpx.Decode(w, r, v) }
 
 func sessionFrom(r *http.Request) *auth.Session {
 	s, _ := r.Context().Value(sessionKey).(*auth.Session)
@@ -173,10 +146,17 @@ func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "same-origin")
-		if !strings.HasPrefix(r.URL.Path, "/api/") {
-			h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+		pluginUI := strings.HasPrefix(r.URL.Path, "/plugins/")
+		if pluginUI {
+			// plugin pages are embedded by the SPA in an iframe (same origin)
+			h.Set("X-Frame-Options", "SAMEORIGIN")
+			h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'")
+		} else {
+			h.Set("X-Frame-Options", "DENY")
+			if !strings.HasPrefix(r.URL.Path, "/api/") {
+				h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'")
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

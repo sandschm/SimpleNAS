@@ -11,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,15 +20,21 @@ import (
 	"time"
 
 	"simplenas/internal/auth"
+	"simplenas/internal/backup"
 	"simplenas/internal/config"
 	"simplenas/internal/docker"
 	"simplenas/internal/files"
 	"simplenas/internal/ldap"
+	"simplenas/internal/migrate"
+	"simplenas/internal/plugins"
+	"simplenas/internal/scheduler"
 	"simplenas/internal/shares"
 	"simplenas/internal/state"
 	"simplenas/internal/storage"
 	"simplenas/internal/system"
+	"simplenas/internal/update"
 	"simplenas/internal/users"
+	"simplenas/pkg/pluginapi"
 	"simplenas/web"
 )
 
@@ -42,10 +50,17 @@ type Server struct {
 	files   *files.Service
 	docker  *docker.Client
 	monitor *system.Monitor
+	sched   *scheduler.Scheduler
+	plugins *plugins.Manager
+	update  *update.Manager
+	backups backup.Options
 	version string
 	log     *slog.Logger
 
 	cert atomic.Pointer[stdtls.Certificate]
+
+	maintMu sync.Mutex
+	maint   string // "upgrade_required" while breaking migrations are pending
 
 	gidMu   sync.Mutex
 	gidVal  int
@@ -69,6 +84,14 @@ func New(cfg *config.Config, version string, logger *slog.Logger) *Server {
 	s.files = files.New(s.shares)
 	s.docker = docker.New(cfg.Docker.Socket)
 	s.monitor = system.NewMonitor(version)
+	s.sched = scheduler.New(s.store, logger)
+	s.backups = backup.Options{EtcDir: filepath.Dir(cfg.Path()), StateDir: cfg.StateDir, Version: version}
+	s.update = update.New(cfg, cfg.StateDir, version, runtime.GOARCH, update.SourceFor(cfg), nil, logger, nil)
+	s.plugins = plugins.New(s.PluginOptions())
+	s.shares.Plugins = s.plugins
+	s.shares.OnChange = func(action string, sh *shares.Share) {
+		s.emit(pluginapi.EventShareChanged, map[string]any{"action": action, "share": shares.Info(sh)})
+	}
 	return s
 }
 
@@ -98,11 +121,49 @@ func (s *Server) usersGID() int {
 // serving: mount units that went missing (after a reinstall) are re-created
 // and the Samba/NFS configuration is re-rendered.
 func (s *Server) Startup(ctx context.Context) {
+	// non-breaking migrations run automatically; a breaking one puts the
+	// UI into maintenance until `simplenas migrate --upgrade` ran
+	mig := migrate.New(migrate.Env{Cfg: s.cfg, Store: s.store, Log: s.log, LDAP: s.ldap}, s.version)
+	if applied, err := mig.Apply(ctx, false); errors.Is(err, migrate.ErrBreaking) {
+		s.SetMaintenance("upgrade_required")
+		s.log.Warn("breaking migrations pending; run `simplenas migrate --upgrade` or install.sh --upgrade")
+	} else if err != nil {
+		s.log.Error("apply migrations", "err", err)
+	} else if len(applied) > 0 {
+		s.log.Info("migrations applied", "ids", applied)
+	}
 	if err := s.mounts.Reconcile(ctx); err != nil {
 		s.log.Warn("reconcile mounts", "err", err)
 	}
+	// plugins first: their share options render into smb.conf
+	go func() {
+		if err := s.plugins.ServeCoreAPI(ctx); err != nil {
+			s.log.Error("plugin core API", "err", err)
+		}
+	}()
+	if err := s.plugins.Start(ctx); err != nil {
+		s.log.Warn("start plugins", "err", err)
+	}
 	if err := s.shares.Apply(ctx); err != nil {
 		s.log.Warn("apply shares", "err", err)
+	}
+	s.registerJobs()
+	go s.sched.Start(ctx)
+}
+
+// registerJobs adds the core job kinds and their default schedules.
+func (s *Server) registerJobs() {
+	for _, j := range backup.Jobs(s.backups) {
+		s.sched.Register(j.Kind, j.Handler)
+	}
+	k, h := s.update.CheckJob()
+	s.sched.Register(k, h)
+	if s.cfg.Update.Check {
+		if _, created, err := s.sched.Ensure(scheduler.Spec{Name: "Update-Prüfung", Kind: "core.update-check", Cron: "0 4 * * *"}); err != nil {
+			s.log.Warn("ensure update-check schedule", "err", err)
+		} else if created {
+			s.log.Info("created the daily update check schedule")
+		}
 	}
 }
 
@@ -194,6 +255,12 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/docker/containers", adm(s.handleDockerContainers))
 	mux.HandleFunc("POST /api/v1/docker/containers/{id}/{action}", adm(s.handleDockerAction))
 	mux.HandleFunc("GET /api/v1/docker/containers/{id}/logs", adm(s.handleDockerLogs))
+
+	s.sched.RegisterRoutes(mux, adm)
+	s.update.RegisterRoutes(mux, adm)
+	backup.RegisterRoutes(mux, adm, s.backups)
+	s.plugins.RegisterRoutes(mux, adm, usr, s.identity)
+	mux.HandleFunc("GET /plugins/{id}/ui/{path...}", usr(s.plugins.ServeUI(s.identity)))
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "unknown API endpoint")
@@ -335,6 +402,7 @@ func (s *Server) Run(ctx context.Context) error {
 	for _, srv := range servers {
 		_ = srv.Shutdown(shutdownCtx)
 	}
+	s.plugins.Stop()
 	return runErr
 }
 

@@ -9,15 +9,23 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
 	"simplenas/internal/auth"
+	"simplenas/internal/backup"
 	"simplenas/internal/config"
+	"simplenas/internal/migrate"
+	"simplenas/internal/plugins"
 	"simplenas/internal/samba"
+	"simplenas/internal/scheduler"
 	"simplenas/internal/server"
+	"simplenas/internal/state"
 	"simplenas/internal/sysutil"
 	stls "simplenas/internal/tls"
+	"simplenas/internal/update"
 )
 
 // Version is set at build time via -ldflags "-X main.Version=...".
@@ -39,6 +47,11 @@ Commands:
       --only NAME[,NAME]            restrict to these accounts
   certs                 create the CA and server certificate if missing and hand them to slapd
   hash-password         print a bcrypt hash for config.yaml local_admin.password_hash
+  migrate [--plan] [--upgrade]   apply pending state migrations (plan: exit 2 pending, 3 breaking)
+  backup create [--reason TEXT] | list | restore FILE [--with-ldap] | prune [--keep N]
+  update check | install [--version V] [--upgrade] | status | rollback
+  plugin <cmd>          list | install FILE|URL | enable ID | disable ID | restart ID | uninstall ID|--all [--purge]
+  schedule list         show the scheduler's schedules
   version               print the version
 `, Version)
 }
@@ -143,6 +156,29 @@ func main() {
 			fatal(err)
 		}
 		fmt.Println("smb.conf and exports regenerated")
+	case "migrate":
+		env := migrate.Env{Cfg: cfg, Store: state.New(cfg.StateDir), Log: logger}
+		os.Exit(migrate.CLI(context.Background(), env, Version, args, os.Stdout))
+	case "backup":
+		if !sysutil.IsRoot() {
+			fatal(fmt.Errorf("backup must run as root"))
+		}
+		o := backup.Options{EtcDir: filepath.Dir(cfg.Path()), StateDir: cfg.StateDir, Version: Version}
+		os.Exit(backup.CLI(context.Background(), o, args, os.Stdout))
+	case "update":
+		if !sysutil.IsRoot() {
+			fatal(fmt.Errorf("update must run as root"))
+		}
+		m := update.New(cfg, cfg.StateDir, Version, runtime.GOARCH, update.SourceFor(cfg), nil, logger, nil)
+		os.Exit(m.CLI(context.Background(), args, os.Stdout))
+	case "plugin":
+		if !sysutil.IsRoot() {
+			fatal(fmt.Errorf("plugin must run as root"))
+		}
+		srv := server.New(cfg, Version, logger)
+		os.Exit(plugins.CLI(context.Background(), args, srv.PluginOptions(), os.Stdout))
+	case "schedule":
+		os.Exit(scheduler.New(state.New(cfg.StateDir), logger).CLI(context.Background(), args, os.Stdout))
 	default:
 		usage()
 		os.Exit(2)

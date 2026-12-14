@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
@@ -11,6 +12,11 @@ export default defineConfig({
   build: { outDir: 'dist', emptyOutDir: true, sourcemap: false, chunkSizeWarningLimit: 900 },
   server: {
     port: 5173,
-    proxy: { '/api': { target, changeOrigin: true, secure: false } },
+    proxy: { '/api': { target, changeOrigin: true, secure: false }, '/plugins': { target, changeOrigin: true, secure: false } },
+  },
+  // Unit tests for the pure helpers in src/lib (no DOM needed).
+  test: {
+    include: ['src/**/*.test.ts'],
+    environment: 'node',
   },
 })

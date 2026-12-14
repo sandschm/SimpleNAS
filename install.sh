@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# SimpleNAS installer
+# SimpleNAS installer and update path
 # Target: Raspberry Pi 4/5 with Ubuntu Server 24.04 LTS (arm64) or Raspberry Pi OS (Bookworm, 64-bit).
-# Idempotent: safe to re-run after updates (git pull && sudo ./install.sh).
+# Idempotent: safe to re-run. On a host that already has SimpleNAS it runs in
+# update mode (same as --update): new binary, backup, idempotent host
+# configuration, migrations, restart, automatic rollback when the service
+# does not come back. See docs/architecture.md, section 5.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,6 +14,8 @@ SECRET="$CONF_DIR/ldap.secret"
 BIN=/usr/local/bin/simplenas
 STATE_DIR=/var/lib/simplenas
 LOG=/var/log/simplenas-install.log
+SHARE_DIR=/usr/local/share/simplenas
+UPDATE_DIR="$STATE_DIR/update"
 
 # ----------------------------------------------------------------- options
 DOMAIN=""
@@ -28,11 +33,25 @@ FORCE_BUILD=0
 ASSUME_YES=0
 KEEP_LOCAL_USERS=0
 DISABLE_SERVICES=1
+MODE=""              # fresh | update | upgrade | rollback | repair (auto-detected when empty)
+FORCE=0
+STATUS_FILE=""
+SHOW_VERSION=0
+
+# ----------------------------------------------------------------- runtime state
+OLD_VERSION=""       # version installed before this run
+NEW_VERSION=""       # version this run installs
+NEW_BIN=""           # binary to install (empty: build from source)
+BACKUP_FILE=""       # backup created in update mode
+BINARY_SWAPPED=0     # 1 once /usr/local/bin/simplenas was replaced (die rolls back)
+IN_ROLLBACK=0
+STATUS_STARTED=""
 
 usage() {
   cat <<USAGE
 Usage: sudo ./install.sh [options]
 
+Fresh installation (no /etc/simplenas/config.yaml yet):
   --domain NAME          DNS-style domain for the LDAP base DN (default: simplenas.lan -> dc=simplenas,dc=lan)
   --netbios NAME         Samba/NetBIOS name (default: hostname, max 15 chars). Fixed after install.
   --workgroup NAME       Windows workgroup (default: WORKGROUP)
@@ -46,9 +65,23 @@ Usage: sudo ./install.sh [options]
   --with-zfs / --no-zfs  force ZFS tools on/off (default: on for Ubuntu, off for Raspberry Pi OS)
   --keep-local-users     leave the local login accounts alone (default: take them over into the directory,
                          keeping uid, home, shell and password; uninstall.sh restores them)
-  --build                build the binary on this machine even if build/simplenas-linux-arm64 exists
+  --build                build the binary on this machine even if a prebuilt one exists
+
+Existing installation (config.yaml and the binary exist: the default is --update):
+  --update               replace the binary, back up, re-apply the host configuration, run migrations
+  --upgrade              like --update but also applies breaking migrations (asks for UPGRADE without -y)
+  --rollback             restore the previous binary and the backup of the last update
+  --repair               re-apply the host configuration; the binary stays
+  --force                update even when the new version is the same or older
+  --status-file PATH     write a JSON status line after every step (used by the web UI)
+  --version              print the version of the binary that would be installed and exit
   -y, --yes              non-interactive
 USAGE
+}
+
+set_mode() {
+  [[ -z "$MODE" || "$MODE" == "$1" ]] || { echo "choose only one of --update, --upgrade, --rollback, --repair" >&2; exit 1; }
+  MODE="$1"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -68,6 +101,13 @@ while [[ $# -gt 0 ]]; do
     --with-zfs) WITH_ZFS=1; shift;;
     --no-zfs) WITH_ZFS=0; shift;;
     --build) FORCE_BUILD=1; shift;;
+    --update) set_mode update; shift;;
+    --upgrade) set_mode upgrade; shift;;
+    --rollback) set_mode rollback; shift;;
+    --repair) set_mode repair; shift;;
+    --force) FORCE=1; shift;;
+    --status-file) STATUS_FILE="$2"; shift 2;;
+    --version) SHOW_VERSION=1; shift;;
     -y|--yes) ASSUME_YES=1; shift;;
     -h|--help) usage; exit 0;;
     *) echo "unknown option: $1" >&2; usage; exit 1;;
@@ -76,12 +116,45 @@ done
 
 # ----------------------------------------------------------------- helpers
 c_green=$'\e[32m'; c_yellow=$'\e[33m'; c_red=$'\e[31m'; c_bold=$'\e[1m'; c_off=$'\e[0m'
-step() { echo; echo "${c_bold}==> $*${c_off}"; echo "==> $*" >>"$LOG"; }
+step() { echo; echo "${c_bold}==> $*${c_off}"; echo "==> $*" >>"$LOG" 2>/dev/null || true; }
 info() { echo "    $*"; }
 warn() { echo "${c_yellow}    ! $*${c_off}"; }
-die()  { echo "${c_red}error: $*${c_off}" >&2; exit 1; }
 run()  { "$@" >>"$LOG" 2>&1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+# json_escape STRING: escape for use inside a JSON string literal.
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"; s="${s//$'\t'/\\t}"
+  printf '%s' "$s"
+}
+# write_status PHASE MESSAGE [true|false]: rewrite the --status-file (docs/architecture.md 5.3).
+# "ok" is null except in end states; "started" is fixed at the first write.
+write_status() {
+  [[ -n "$STATUS_FILE" ]] || return 0
+  local phase="$1" msg="${2:-}" ok="${3:-null}" now
+  case "$ok" in true|false) ;; *) ok=null;; esac
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [[ -n "$STATUS_STARTED" ]] || STATUS_STARTED="$now"
+  install -d -m 0755 "$(dirname "$STATUS_FILE")" 2>/dev/null || true
+  printf '{"phase":"%s","ok":%s,"message":"%s","from":"%s","to":"%s","mode":"%s","started":"%s","updated":"%s","log":"%s"}\n' \
+    "$phase" "$ok" "$(json_escape "$msg")" "$(json_escape "$OLD_VERSION")" "$(json_escape "$NEW_VERSION")" \
+    "$MODE" "$STATUS_STARTED" "$now" "$(json_escape "$LOG")" >"$STATUS_FILE.tmp" && mv -f "$STATUS_FILE.tmp" "$STATUS_FILE" || true
+}
+# die MESSAGE: abort. After the binary was replaced in update mode the
+# previous version and the backup are restored first (status "failed").
+die() {
+  echo "${c_red}error: $*${c_off}" >&2
+  echo "error: $*" >>"$LOG" 2>/dev/null || true
+  if [[ $BINARY_SWAPPED -eq 1 && $IN_ROLLBACK -eq 0 ]]; then
+    IN_ROLLBACK=1
+    warn "the update failed after the binary was replaced; rolling back to $OLD_VERSION"
+    do_rollback || true
+    write_status failed "$*; rolled back to $OLD_VERSION" false
+  else
+    write_status failed "$*" false
+  fi
+  exit 1
+}
 # Random alphanumeric string. Every stage reads its whole input, so nothing
 # gets SIGPIPE under `set -o pipefail` (tr | head -c would).
 rand_alnum() { head -c "$(( $1 * 3 ))" /dev/urandom | base64 -w0 | tr -dc 'A-Za-z0-9' | cut -c1-"$1"; }
@@ -115,6 +188,151 @@ backup_once() {
 ldapi() { ldapmodify -Q -Y EXTERNAL -H ldapi:/// >>"$LOG" 2>&1; }
 ldapi_add() { ldapadd -Q -Y EXTERNAL -H ldapi:/// >>"$LOG" 2>&1; }
 ldapi_search() { ldapsearch -Q -LLL -Y EXTERNAL -H ldapi:/// "$@" 2>/dev/null; }
+# conf_port SECTION: the "port:" value under a top-level section (http/https) of config.yaml.
+conf_port() { awk -v sec="$1" '/^[a-z_]+:/{cur=$1} cur==sec":" && /^[[:space:]]+port:/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$CONF" 2>/dev/null || true; }
+# binary_version BIN: what the binary reports, "unknown" when it cannot run.
+binary_version() { "$1" version 2>/dev/null | head -n1 || true; }
+# is_release_version V: a plain tag like v0.3.0 or v1.0.0-rc.1 (no git-describe suffix, not a hash).
+is_release_version() { [[ "$1" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; }
+# semver_cmp A B: prints -1, 0 or 1 for two release versions.
+semver_cmp() {
+  local a="${1#v}" b="${2#v}" apre="" bpre="" i
+  [[ "$a" == *-* ]] && { apre="${a#*-}"; a="${a%%-*}"; }
+  [[ "$b" == *-* ]] && { bpre="${b#*-}"; b="${b%%-*}"; }
+  local -a an bn
+  IFS=. read -r -a an <<<"$a"; IFS=. read -r -a bn <<<"$b"
+  for i in 0 1 2; do
+    if (( ${an[$i]:-0} < ${bn[$i]:-0} )); then echo -1; return; fi
+    if (( ${an[$i]:-0} > ${bn[$i]:-0} )); then echo 1; return; fi
+  done
+  # a release is newer than its pre-releases; two pre-releases compare as strings
+  if [[ -z "$apre" && -n "$bpre" ]]; then echo 1; return; fi
+  if [[ -n "$apre" && -z "$bpre" ]]; then echo -1; return; fi
+  if [[ "$apre" < "$bpre" ]]; then echo -1; elif [[ "$apre" > "$bpre" ]]; then echo 1; else echo 0; fi
+}
+# find_new_binary: build/simplenas-linux-<arch> (repository checkout) or
+# simplenas next to the script (release archive). Empty: build from source.
+find_new_binary() {
+  NEW_BIN=""
+  [[ $FORCE_BUILD -eq 0 ]] || return 0
+  local cand
+  for cand in "$SCRIPT_DIR/build/simplenas-linux-$GOARCH" "$SCRIPT_DIR/simplenas"; do
+    if [[ -f "$cand" && -x "$cand" ]]; then NEW_BIN="$cand"; return 0; fi
+  done
+  return 0
+}
+# build_from_source OUT: build the frontend (if needed) and the Go binary into OUT.
+build_from_source() {
+  local out="$1"
+  [[ -f "$SCRIPT_DIR/go.mod" ]] || die "no binary for linux/$GOARCH next to the script and no source tree to build from"
+  if [[ ! -f "$SCRIPT_DIR/web/dist/index.html" ]]; then
+    if have npm; then
+      info "building frontend (npm)"
+      (cd "$SCRIPT_DIR/web" && npm ci --no-audit --no-fund >>"$LOG" 2>&1 && npm run build >>"$LOG" 2>&1) || die "frontend build failed (see $LOG)"
+    else
+      die "web/dist is missing and npm is not installed. Build on your workstation with 'make release' and copy the repository including build/ (or install nodejs/npm here)."
+    fi
+  fi
+  local GO=go need_go=1 gover gmaj gmin GOVER goarch VERSION
+  if have go; then
+    gover="$(go version | sed -E 's/.*go([0-9]+)\.([0-9]+).*/\1 \2/')"
+    read -r gmaj gmin <<<"$gover"
+    [[ $gmaj -gt 1 || ( $gmaj -eq 1 && $gmin -ge 23 ) ]] && need_go=0
+  fi
+  if [[ $need_go -eq 1 ]]; then
+    GOVER="$(curl -fsSL 'https://go.dev/VERSION?m=text' | sed -n 1p)"
+    goarch=arm64; [[ "$ARCH" == x86_64 ]] && goarch=amd64; [[ "$ARCH" == armv7l ]] && goarch=armv6l
+    info "installing Go toolchain $GOVER to /usr/local/go"
+    curl -fsSL "https://go.dev/dl/${GOVER}.linux-${goarch}.tar.gz" -o /tmp/go.tgz
+    rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz && rm -f /tmp/go.tgz
+    GO=/usr/local/go/bin/go
+  fi
+  VERSION="$(cd "$SCRIPT_DIR" && git describe --tags --always --dirty 2>/dev/null || echo dev)"
+  install -d "$(dirname "$out")"
+  (cd "$SCRIPT_DIR" && CGO_ENABLED=0 GOFLAGS=-mod=mod "$GO" build -trimpath -ldflags "-s -w -X main.Version=$VERSION" -o "$out" ./cmd/simplenas) >>"$LOG" 2>&1 || die "go build failed (see $LOG)"
+}
+# install_script_copies: keep install.sh, uninstall.sh and the unit file in
+# SHARE_DIR so that the web UI can roll back and uninstall without the archive.
+install_script_copies() {
+  install -d -m 0755 "$SHARE_DIR"
+  local self dst
+  self="$(readlink -f "${BASH_SOURCE[0]}")"
+  dst="$(readlink -f "$SHARE_DIR/install.sh" 2>/dev/null || echo "$SHARE_DIR/install.sh")"
+  [[ "$self" == "$dst" ]] || install -m 0755 "$self" "$SHARE_DIR/install.sh"
+  if [[ -f "$SCRIPT_DIR/uninstall.sh" ]]; then
+    dst="$(readlink -f "$SHARE_DIR/uninstall.sh" 2>/dev/null || echo "$SHARE_DIR/uninstall.sh")"
+    [[ "$(readlink -f "$SCRIPT_DIR/uninstall.sh")" == "$dst" ]] || install -m 0755 "$SCRIPT_DIR/uninstall.sh" "$SHARE_DIR/uninstall.sh"
+  fi
+  if [[ -f "$SCRIPT_DIR/scripts/simplenas.service" ]]; then
+    install -m 0644 "$SCRIPT_DIR/scripts/simplenas.service" "$SHARE_DIR/simplenas.service"
+  fi
+}
+# install_unit_file: the unit from the checkout/archive, else the copy in SHARE_DIR.
+install_unit_file() {
+  local src
+  for src in "$SCRIPT_DIR/scripts/simplenas.service" "$SHARE_DIR/simplenas.service" "$SCRIPT_DIR/simplenas.service"; do
+    if [[ -f "$src" ]]; then install -m 0644 "$src" /etc/systemd/system/simplenas.service; return 0; fi
+  done
+  [[ -f /etc/systemd/system/simplenas.service ]] || die "scripts/simplenas.service not found"
+  warn "scripts/simplenas.service not found; keeping the installed unit file"
+}
+# wait_for_api: poll the public info endpoint for up to 30 s.
+wait_for_api() {
+  local i
+  for i in $(seq 1 30); do
+    if curl -ksf -m 2 "https://127.0.0.1:${HTTPS_PORT}/api/v1/public/info" >/dev/null 2>&1 \
+      || curl -sf -m 2 "http://127.0.0.1:${HTTP_PORT}/api/v1/public/info" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+# do_rollback: previous binary back, files from the backup of the last update
+# (configuration and state only, never the LDAP dump), unit file, start.
+do_rollback() {
+  local archive=""
+  step "Rolling back to the previous version"
+  write_status restarting "Rolling back to the previous version"
+  systemctl stop simplenas >>"$LOG" 2>&1 || true
+  if [[ -x "$BIN.prev" ]]; then
+    [[ -f "$BIN" ]] && mv -f "$BIN" "$BIN.failed"
+    mv -f "$BIN.prev" "$BIN"
+    info "binary: $BIN.prev -> $BIN (the replaced one is kept as $BIN.failed)"
+  else
+    warn "$BIN.prev does not exist; the binary stays as it is"
+  fi
+  [[ -f "$UPDATE_DIR/last-backup" ]] && archive="$(head -n1 "$UPDATE_DIR/last-backup")"
+  if [[ -n "$archive" && -f "$archive" ]]; then
+    if tar -xzf "$archive" -C / --wildcards 'etc/simplenas/*' 'var/lib/simplenas/*' >>"$LOG" 2>&1; then
+      info "configuration and state restored from $archive"
+    else
+      warn "restoring $archive failed (see $LOG)"
+    fi
+  else
+    warn "no backup of the last update found; configuration and state stay as they are"
+  fi
+  install_unit_file
+  systemctl daemon-reload
+  systemctl start simplenas >>"$LOG" 2>&1 || warn "simplenas did not start after the rollback (journalctl -u simplenas)"
+  if wait_for_api; then info "simplenas answers again"; else warn "simplenas does not answer yet (journalctl -u simplenas)"; fi
+  BINARY_SWAPPED=0
+}
+
+ARCH="$(uname -m)"
+GOARCH=arm64
+case "$ARCH" in x86_64) GOARCH=amd64;; armv7l) GOARCH=arm;; esac
+
+# ----------------------------------------------------------------- --version (no root needed)
+if [[ $SHOW_VERSION -eq 1 ]]; then
+  find_new_binary
+  v=""
+  [[ -n "$NEW_BIN" ]] && v="$(binary_version "$NEW_BIN")"
+  [[ -n "$v" ]] || v="$(head -n1 "$SCRIPT_DIR/VERSION" 2>/dev/null || true)"
+  [[ -n "$v" ]] || v="$(cd "$SCRIPT_DIR" && git describe --tags --always --dirty 2>/dev/null || echo dev)"
+  echo "$v"
+  exit 0
+fi
 
 # ----------------------------------------------------------------- preflight
 [[ $EUID -eq 0 ]] || die "run as root: sudo ./install.sh"
@@ -126,7 +344,6 @@ case "$OS_ID" in
   debian|raspbian) OS=debian;;
   *) [[ "$OS_LIKE" == *debian* ]] && OS=debian || die "unsupported distribution: $PRETTY_NAME";;
 esac
-ARCH="$(uname -m)"
 [[ "$ARCH" == "aarch64" ]] || warn "architecture is $ARCH; SimpleNAS targets arm64 (prebuilt binary will not run, use --build)"
 [[ "$WITH_ZFS" == auto ]] && { [[ $OS == ubuntu ]] && WITH_ZFS=1 || WITH_ZFS=0; }
 HOSTNAME_SHORT="$(hostname -s 2>/dev/null || hostname)"
@@ -150,6 +367,48 @@ if [[ -f "$CONF" ]]; then
   [[ -n "$existing_nb" ]] && NETBIOS="$existing_nb"
 fi
 
+# ----------------------------------------------------------------- mode
+if [[ -z "$MODE" ]]; then
+  if [[ -f "$CONF" && -x "$BIN" ]]; then
+    MODE=update
+    echo "${c_bold}existing installation detected: running in update mode (install.sh --update)${c_off}"
+  else
+    MODE=fresh
+  fi
+fi
+if [[ $MODE != fresh ]]; then
+  [[ -f "$CONF" && -x "$BIN" ]] || die "no existing installation found ($CONF and $BIN are needed for --$MODE)"
+  [[ -s "$SECRET" ]] || die "$SECRET is missing; refusing to regenerate the LDAP admin secret in $MODE mode"
+  OLD_VERSION="$(binary_version "$BIN")"; [[ -n "$OLD_VERSION" ]] || OLD_VERSION=unknown
+  # Domain, NetBIOS and ports come from config.yaml; nothing is asked.
+  p="$(conf_port https)"; [[ -n "$p" ]] && HTTPS_PORT="$p"
+  p="$(conf_port http)"; [[ -n "$p" ]] && HTTP_PORT="$p"
+  # Never regenerate or print the emergency admin password on an existing host.
+  install -d -m 0755 "$UPDATE_DIR"
+fi
+
+# ----------------------------------------------------------------- rollback (standalone)
+if [[ $MODE == rollback ]]; then
+  [[ -x "$BIN.prev" ]] || die "$BIN.prev does not exist; nothing to roll back to"
+  NEW_VERSION="$(binary_version "$BIN.prev")"; [[ -n "$NEW_VERSION" ]] || NEW_VERSION=unknown
+  echo "${c_bold}SimpleNAS installer - rollback${c_off}"
+  info "Installed:   $OLD_VERSION ($BIN)"
+  info "Restoring:   $NEW_VERSION ($BIN.prev)"
+  [[ -f "$UPDATE_DIR/last-backup" ]] && info "Backup:      $(head -n1 "$UPDATE_DIR/last-backup")"
+  info "Log:         $LOG"
+  if [[ $ASSUME_YES -ne 1 ]]; then
+    read -r -p "Continue? [Y/n] " ans
+    [[ -z "$ans" || "$ans" =~ ^[Yy] ]] || exit 1
+  fi
+  IN_ROLLBACK=1
+  do_rollback
+  write_status rolled_back "Rolled back from $OLD_VERSION to $NEW_VERSION" true
+  echo
+  echo "${c_green}${c_bold}SimpleNAS rolled back to $NEW_VERSION.${c_off}"
+  echo "  The replaced binary is kept as $BIN.failed; the log is in $LOG."
+  exit 0
+fi
+
 # Never cut the connection we are installing over.
 DEFAULT_IF="$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')"
 if [[ -n "$DEFAULT_IF" && -d "/sys/class/net/$DEFAULT_IF/wireless" && $KEEP_WIFI -eq 0 ]]; then
@@ -157,17 +416,98 @@ if [[ -n "$DEFAULT_IF" && -d "/sys/class/net/$DEFAULT_IF/wireless" && $KEEP_WIFI
   warn "the default route uses Wi-Fi ($DEFAULT_IF); Wi-Fi stays enabled (pass --keep-wifi to silence this)"
 fi
 
-echo "${c_bold}SimpleNAS installer${c_off}"
+find_new_binary
+if [[ $MODE == repair ]]; then
+  NEW_VERSION="$OLD_VERSION"
+elif [[ $MODE != fresh && -n "$NEW_BIN" ]]; then
+  NEW_VERSION="$(binary_version "$NEW_BIN")"
+fi
+
+echo "${c_bold}SimpleNAS installer${c_off}$([[ $MODE == fresh ]] || echo " - $MODE mode")"
 info "System:      $PRETTY_NAME ($ARCH)"
-info "LDAP base:   $BASE_DN"
-info "NetBIOS:     $NETBIOS  (workgroup $WORKGROUP)"
-info "Homes:       $HOME_BASE"
-info "Web ports:   http $HTTP_PORT / https $HTTPS_PORT"
-info "ZFS tools:   $([[ $WITH_ZFS == 1 ]] && echo yes || echo no)   Docker: $([[ $NO_DOCKER == 1 ]] && echo no || echo yes)"
+if [[ $MODE == fresh ]]; then
+  info "LDAP base:   $BASE_DN"
+  info "NetBIOS:     $NETBIOS  (workgroup $WORKGROUP)"
+  info "Homes:       $HOME_BASE"
+  info "Web ports:   http $HTTP_PORT / https $HTTPS_PORT"
+  info "ZFS tools:   $([[ $WITH_ZFS == 1 ]] && echo yes || echo no)   Docker: $([[ $NO_DOCKER == 1 ]] && echo no || echo yes)"
+else
+  info "Installed:   $OLD_VERSION ($BIN)"
+  if [[ $MODE == repair ]]; then
+    info "Binary:      unchanged"
+  elif [[ -n "$NEW_BIN" ]]; then
+    info "New:         ${NEW_VERSION:-unknown} ($NEW_BIN)"
+  else
+    info "New:         built from source in $SCRIPT_DIR"
+  fi
+  info "LDAP base:   $BASE_DN  (from config.yaml)   NetBIOS: $NETBIOS"
+  info "Web ports:   http $HTTP_PORT / https $HTTPS_PORT"
+  [[ -n "$STATUS_FILE" ]] && info "Status file: $STATUS_FILE"
+fi
 info "Log:         $LOG"
 if [[ $ASSUME_YES -ne 1 ]]; then
   read -r -p "Continue? [Y/n] " ans
   [[ -z "$ans" || "$ans" =~ ^[Yy] ]] || exit 1
+fi
+
+# ----------------------------------------------------------------- update: versions, plan, backup
+if [[ $MODE == update || $MODE == upgrade ]]; then
+  step "Checking versions"
+  if [[ -z "$NEW_BIN" ]]; then
+    info "no prebuilt binary found; building from source"
+    build_from_source "$UPDATE_DIR/build/simplenas"
+    NEW_BIN="$UPDATE_DIR/build/simplenas"
+    NEW_VERSION="$(binary_version "$NEW_BIN")"
+  fi
+  [[ -n "$NEW_VERSION" ]] || die "$NEW_BIN does not run on this host (wrong architecture?)"
+  info "installed $OLD_VERSION, new $NEW_VERSION"
+  if [[ "$NEW_VERSION" == "$OLD_VERSION" ]]; then
+    [[ $FORCE -eq 1 ]] || die "version $NEW_VERSION is already installed (use --force to reinstall it)"
+    info "same version; reinstalling because of --force"
+  elif is_release_version "$OLD_VERSION" && is_release_version "$NEW_VERSION" && [[ "$(semver_cmp "$NEW_VERSION" "$OLD_VERSION")" -lt 0 ]]; then
+    [[ $FORCE -eq 1 ]] || die "$NEW_VERSION is older than the installed $OLD_VERSION (use --force to downgrade)"
+    info "downgrading because of --force"
+  fi
+
+  step "Planning migrations"
+  write_status planning "Checking pending migrations"
+  set +e
+  plan_out="$("$NEW_BIN" -config "$CONF" migrate --plan 2>>"$LOG")"; plan_rc=$?
+  set -e
+  [[ -z "$plan_out" ]] || echo "$plan_out" | sed 's/^/    /'
+  case $plan_rc in
+    0) ;;
+    2) ;;
+    3)
+      if [[ $MODE != upgrade ]]; then
+        warn "breaking migrations are pending: this is an upgrade, not an update."
+        warn "re-run with --upgrade (a backup is created first; --rollback restores it)"
+        write_status upgrade_required "Breaking migrations pending; re-run with --upgrade" false
+        exit 3
+      fi
+      if [[ $ASSUME_YES -ne 1 ]]; then
+        read -r -p "    This upgrade applies breaking migrations. Type UPGRADE to continue: " ans
+        [[ "$ans" == UPGRADE ]] || { write_status failed "Upgrade not confirmed" false; exit 1; }
+      fi
+      ;;
+    *) die "$NEW_BIN migrate --plan failed (exit $plan_rc; see $LOG)";;
+  esac
+
+  step "Creating a backup"
+  write_status backup "Creating a backup with $OLD_VERSION"
+  rm -f "$UPDATE_DIR/last-backup"
+  # The installed (old) binary writes the backup so that it matches its own
+  # state format. Versions before 0.3 have no backup command: warn and go on.
+  if BACKUP_FILE="$("$BIN" -config "$CONF" backup create --reason "$MODE" 2>>"$LOG" | tail -n1)" && [[ -n "$BACKUP_FILE" && -f "$BACKUP_FILE" ]]; then
+    printf '%s\n' "$BACKUP_FILE" >"$UPDATE_DIR/last-backup"
+    info "backup written to $BACKUP_FILE"
+  else
+    BACKUP_FILE=""
+    if [[ $MODE == upgrade && $FORCE -eq 0 ]]; then
+      die "the backup failed and an upgrade needs one (see $LOG; --force skips it)"
+    fi
+    warn "no backup created: the installed version has no 'backup' command or it failed (see $LOG); a rollback restores the binary only"
+  fi
 fi
 
 # ----------------------------------------------------------------- clock
@@ -190,10 +530,15 @@ fi
 
 # ----------------------------------------------------------------- packages
 step "Installing packages"
+write_status packages "Installing packages"
 export DEBIAN_FRONTEND=noninteractive
 export APT_LISTCHANGES_FRONTEND=none
 apt_wait
-run apt_get update -y
+if [[ $MODE == fresh ]]; then
+  run apt_get update -y
+else
+  run apt_get update -y || warn "apt-get update failed; continuing with the cached package lists"
+fi
 
 # Secret for the LDAP admin (rootdn). Generated once, reused on re-runs.
 install -d -m 0755 "$CONF_DIR"; chmod 0755 "$CONF_DIR"
@@ -270,42 +615,37 @@ info "packages installed$([[ ${#NEW_PKGS[@]} -gt 0 ]] && echo " (${#NEW_PKGS[@]}
 
 # ----------------------------------------------------------------- binary
 step "Installing the SimpleNAS binary"
-PREBUILT="$SCRIPT_DIR/build/simplenas-linux-arm64"
-if [[ $FORCE_BUILD -eq 0 && -x "$PREBUILT" && "$ARCH" == "aarch64" ]]; then
-  install -m 0755 "$PREBUILT" "$BIN"
-  info "installed prebuilt binary"
-else
-  info "building from source"
-  if [[ ! -f "$SCRIPT_DIR/web/dist/index.html" ]]; then
-    if have npm; then
-      info "building frontend (npm)"
-      (cd "$SCRIPT_DIR/web" && npm ci --no-audit --no-fund >>"$LOG" 2>&1 && npm run build >>"$LOG" 2>&1) || die "frontend build failed (see $LOG)"
+write_status binary "Installing the binary $NEW_VERSION"
+case "$MODE" in
+  repair)
+    info "binary unchanged ($OLD_VERSION)"
+    ;;
+  fresh)
+    if [[ -n "$NEW_BIN" ]]; then
+      install -m 0755 "$NEW_BIN" "$BIN"
+      info "installed prebuilt binary"
     else
-      die "web/dist is missing and npm is not installed. Build on your workstation with 'make release' and copy the repository including build/ (or install nodejs/npm here)."
+      info "building from source"
+      build_from_source "$BIN"
+      info "built and installed $BIN"
     fi
-  fi
-  GO=go
-  need_go=1
-  if have go; then
-    gover="$(go version | sed -E 's/.*go([0-9]+)\.([0-9]+).*/\1 \2/')"
-    read -r gmaj gmin <<<"$gover"
-    [[ $gmaj -gt 1 || ( $gmaj -eq 1 && $gmin -ge 23 ) ]] && need_go=0
-  fi
-  if [[ $need_go -eq 1 ]]; then
-    GOVER="$(curl -fsSL 'https://go.dev/VERSION?m=text' | sed -n 1p)"
-    goarch=arm64; [[ "$ARCH" == x86_64 ]] && goarch=amd64; [[ "$ARCH" == armv7l ]] && goarch=armv6l
-    info "installing Go toolchain $GOVER to /usr/local/go"
-    curl -fsSL "https://go.dev/dl/${GOVER}.linux-${goarch}.tar.gz" -o /tmp/go.tgz
-    rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz && rm -f /tmp/go.tgz
-    GO=/usr/local/go/bin/go
-  fi
-  VERSION="$(cd "$SCRIPT_DIR" && git describe --tags --always --dirty 2>/dev/null || echo dev)"
-  (cd "$SCRIPT_DIR" && CGO_ENABLED=0 GOFLAGS=-mod=mod $GO build -trimpath -ldflags "-s -w -X main.Version=$VERSION" -o "$BIN" ./cmd/simplenas) >>"$LOG" 2>&1 || die "go build failed (see $LOG)"
-  info "built and installed $BIN"
-fi
+    ;;
+  *)
+    # The running daemon keeps its old inode; the swap is atomic for new starts.
+    install -m 0755 "$NEW_BIN" "$BIN.new"
+    rm -f "$BIN.prev"
+    mv -f "$BIN" "$BIN.prev"
+    mv -f "$BIN.new" "$BIN"
+    BINARY_SWAPPED=1
+    info "installed $NEW_VERSION (previous $OLD_VERSION kept as $BIN.prev)"
+    ;;
+esac
+install_script_copies
+info "install.sh and uninstall.sh copied to $SHARE_DIR"
 
 # ----------------------------------------------------------------- config
 step "Writing configuration"
+write_status host "Applying the host configuration"
 install -d -m 0750 "$STATE_DIR" "$CONF_DIR/credentials"
 # sssd runs as its own user and must read the CA, so tls/ is world-readable;
 # the private keys are 0600.
@@ -494,7 +834,9 @@ step "Initialising SimpleNAS (directory entries, Samba domain, configs)"
 # init overwrites smb.conf; keep the distribution's file for uninstall.sh.
 backup_once /etc/samba/smb.conf SimpleNAS
 GEN_PW=0
-if [[ -z "$ADMIN_PASSWORD" ]] && ! grep -qE '^\s*password_hash:\s*"\$2' "$CONF" 2>/dev/null && ! grep -qE "^\s*password_hash:\s*\\\$2" "$CONF"; then
+# The emergency admin password is generated on a fresh installation only;
+# update, upgrade and repair never touch or print it.
+if [[ $MODE == fresh && -z "$ADMIN_PASSWORD" ]] && ! grep -qE '^\s*password_hash:\s*"\$2' "$CONF" 2>/dev/null && ! grep -qE "^\s*password_hash:\s*\\\$2" "$CONF"; then
   ADMIN_PASSWORD="$(rand_alnum 14)"
   GEN_PW=1
 fi
@@ -595,7 +937,10 @@ info "sssd running; group nas-sudo may use sudo"
 
 # ----------------------------------------------------------------- local accounts
 MIGRATED=""
-if [[ $KEEP_LOCAL_USERS -eq 0 ]]; then
+if [[ $MODE != fresh ]]; then
+  step "Local login accounts"
+  info "not taken over in $MODE mode (run 'sudo simplenas migrate-users' by hand if you want that)"
+elif [[ $KEEP_LOCAL_USERS -eq 0 ]]; then
   step "Taking the local login accounts over into the directory"
   plan="$("$BIN" migrate-users --dry-run 2>>"$LOG" || true)"
   if [[ -z "$plan" || "$plan" == "no local login accounts to take over" ]]; then
@@ -635,6 +980,8 @@ info "smbd/nmbd${WSDD_UNIT:+/${WSDD_UNIT%.service}}, nfs-server, avahi active"
 # ----------------------------------------------------------------- docker
 if [[ $NO_DOCKER -eq 0 ]]; then
   step "Configuring Docker (socket group nas-docker)"
+  docker_cfg_hash() { cat /etc/docker/daemon.json /etc/systemd/system/docker.service.d/simplenas.conf /etc/systemd/system/docker.socket.d/simplenas.conf 2>/dev/null | md5sum; }
+  docker_before="$(docker_cfg_hash)"
   install -d /etc/docker /etc/systemd/system/docker.service.d
   if [[ -f /etc/docker/daemon.json ]] && have jq; then
     backup_once /etc/docker/daemon.json '"group": *"nas-docker"'
@@ -672,20 +1019,48 @@ CONF
   fi
   systemctl daemon-reload
   systemctl enable docker >>"$LOG" 2>&1
-  systemctl stop docker.service docker.socket >>"$LOG" 2>&1 || true
-  if unit_exists docker.socket; then systemctl start docker.socket >>"$LOG" 2>&1 || true; fi
-  systemctl start docker || warn "docker failed to start (see journalctl -u docker)"
+  # An update leaves running containers alone unless the Docker configuration changed.
+  if [[ $MODE == fresh || $MODE == repair || "$(docker_cfg_hash)" != "$docker_before" ]] || ! systemctl is-active --quiet docker; then
+    systemctl stop docker.service docker.socket >>"$LOG" 2>&1 || true
+    if unit_exists docker.socket; then systemctl start docker.socket >>"$LOG" 2>&1 || true; fi
+    systemctl start docker || warn "docker failed to start (see journalctl -u docker)"
+  else
+    info "docker configuration unchanged; docker keeps running"
+  fi
   info "docker: $(docker --version 2>/dev/null || echo installed)"
+fi
+
+# ----------------------------------------------------------------- migrations (update/upgrade)
+if [[ $MODE == update || $MODE == upgrade ]]; then
+  step "Applying migrations"
+  write_status migrating "Applying migrations"
+  mig_args=()
+  [[ $MODE == upgrade ]] && mig_args+=(--upgrade)
+  set +e
+  mig_out="$("$BIN" -config "$CONF" migrate "${mig_args[@]}" 2>>"$LOG")"; mig_rc=$?
+  set -e
+  [[ -z "$mig_out" ]] || echo "$mig_out" | sed 's/^/    /'
+  [[ $mig_rc -eq 0 ]] || die "migrations failed (exit $mig_rc; see $LOG)"
 fi
 
 # ----------------------------------------------------------------- systemd service
 step "Installing the simplenas service"
-install -m 0644 "$SCRIPT_DIR/scripts/simplenas.service" /etc/systemd/system/simplenas.service
+write_status restarting "Restarting the service"
+install_unit_file
 systemctl daemon-reload
 systemctl enable simplenas >>"$LOG" 2>&1
 systemctl restart simplenas
-sleep 2
-systemctl is-active --quiet simplenas || { journalctl -u simplenas -n 30 --no-pager; die "simplenas did not start"; }
+if [[ $MODE == fresh ]]; then
+  sleep 2
+  systemctl is-active --quiet simplenas || { journalctl -u simplenas -n 30 --no-pager; die "simplenas did not start"; }
+else
+  if wait_for_api; then
+    info "simplenas answers on https://127.0.0.1:${HTTPS_PORT}/"
+  else
+    journalctl -u simplenas -n 30 --no-pager 2>/dev/null | sed 's/^/    /' || true
+    die "simplenas did not answer within 30 s after the restart"
+  fi
+fi
 info "simplenas service running"
 
 # ----------------------------------------------------------------- firewall
@@ -697,7 +1072,7 @@ if have ufw && ufw status 2>/dev/null | grep -q "Status: active"; then
 fi
 
 # ----------------------------------------------------------------- trim services
-if [[ $DISABLE_SERVICES -eq 1 ]]; then
+if [[ $DISABLE_SERVICES -eq 1 && ( $MODE == fresh || $MODE == repair ) ]]; then
   step "Disabling unneeded services"
   DISABLED_LIST="$CONF_DIR/disabled-services"
   touch "$DISABLED_LIST"
@@ -734,6 +1109,25 @@ if [[ $DISABLE_SERVICES -eq 1 ]]; then
 fi
 
 # ----------------------------------------------------------------- done
+if [[ $MODE != fresh ]]; then
+  echo
+  if [[ $MODE == repair ]]; then
+    echo "${c_green}${c_bold}SimpleNAS repaired ($OLD_VERSION).${c_off}"
+  else
+    echo "${c_green}${c_bold}SimpleNAS updated: $OLD_VERSION -> $NEW_VERSION${c_off}"
+    [[ -n "$BACKUP_FILE" ]] && echo "  Backup:    $BACKUP_FILE"
+    echo "  Rollback:  sudo $SHARE_DIR/install.sh --rollback   (previous binary kept as $BIN.prev)"
+  fi
+  echo "  Log:       $LOG"
+  echo
+  if [[ $MODE == repair ]]; then
+    write_status "done" "Host configuration re-applied for $OLD_VERSION" true
+  else
+    write_status "done" "Updated from $OLD_VERSION to $NEW_VERSION" true
+  fi
+  exit 0
+fi
+
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo
 echo "${c_green}${c_bold}SimpleNAS is installed.${c_off}"
@@ -753,4 +1147,5 @@ echo
 echo "  Next: open the web UI, create users under 'Users' (admin flag = nas-admins), then shares or run the USB wizard."
 [[ -n "$MIGRATED" ]] && echo "  Taken over from this host: ${MIGRATED}(same passwords; set a new password in 'Users' before using SMB)."
 [[ $DISABLE_SERVICES -eq 1 && ( $KEEP_WIFI -eq 0 || $KEEP_BT -eq 0 ) ]] && echo "  A reboot applies the Wi-Fi/Bluetooth hardware switch-off."
+write_status "done" "Installed $(binary_version "$BIN")" true
 echo

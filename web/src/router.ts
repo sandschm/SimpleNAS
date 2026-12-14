@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { auth } from './store/auth'
+import { plugins } from './store/plugins'
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -15,6 +16,24 @@ export const router = createRouter({
         { path: 'shares', name: 'shares', component: () => import('./views/Shares.vue'), meta: { admin: true, title: 'nav.shares' } },
         { path: 'users', name: 'users', component: () => import('./views/Users.vue'), meta: { admin: true, title: 'nav.users' } },
         { path: 'docker', name: 'docker', component: () => import('./views/Docker.vue'), meta: { admin: true, title: 'nav.docker' } },
+        { path: 'plugins', name: 'plugins', component: () => import('./views/Plugins.vue'), meta: { admin: true, title: 'nav.plugins' } },
+        {
+          path: 'plugins/:id',
+          name: 'plugin',
+          component: () => import('./views/PluginView.vue'),
+          meta: { title: 'nav.plugins' },
+          // Admins may open any plugin page; users only those whose manifest sets ui.users.
+          beforeEnter: async (to) => {
+            if (auth.isAdmin) return true
+            try {
+              await plugins.load()
+            } catch {
+              /* forbidden or unavailable: fall through to the check below */
+            }
+            const p = plugins.byId(String(to.params.id))
+            return p?.ui?.users ? true : '/my'
+          },
+        },
         { path: 'settings', name: 'settings', component: () => import('./views/Settings.vue'), meta: { admin: true, title: 'nav.settings' } },
         { path: 'my', name: 'my', component: () => import('./views/MyShares.vue'), meta: { title: 'nav.myShares' } },
         { path: 'profile', name: 'profile', component: () => import('./views/Profile.vue'), meta: { title: 'nav.profile' } },

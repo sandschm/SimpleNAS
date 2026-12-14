@@ -7,14 +7,17 @@ import (
 
 	"simplenas/internal/ldap"
 	"simplenas/internal/shares"
+	"simplenas/pkg/pluginapi"
 )
 
 func (s *Server) handlePublicInfo(w http.ResponseWriter, r *http.Request) {
 	host, _ := os.Hostname()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"hostname": strings.Split(host, ".")[0],
-		"version":  s.version,
-		"https":    r.TLS != nil,
+		"hostname":    strings.Split(host, ".")[0],
+		"version":     s.version,
+		"https":       r.TLS != nil,
+		"maintenance": s.maintenance(),
+		"protocols":   []int{pluginapi.Protocol},
 	})
 }
 

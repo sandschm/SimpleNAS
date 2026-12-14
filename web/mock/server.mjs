@@ -1,6 +1,9 @@
 // Minimal mock of the SimpleNAS API for frontend development without a Pi.
 // Usage: node mock/server.mjs  (serves ../dist + /api/v1 on :8080)
 //        VITE_API_TARGET=http://localhost:8080 npm run dev   (hot reload)
+// Env:   MOCK_UPGRADE=1      the available release is a breaking upgrade
+//        MOCK_MAINTENANCE=1  public/info reports maintenance: upgrade_required
+//        MOCK_NO_CATALOG=1   no plugin catalog configured
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -10,6 +13,7 @@ const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist
 const admin = { username: 'admin', display_name: 'Local administrator', role: 'admin', groups: [], uid: 0, gid: 0, local: true }
 const alice = { username: 'alice', display_name: 'Alice Example', role: 'user', groups: ['nas-users', 'family'], uid: 10000, gid: 10000, home: '/srv/homes/alice', local: false }
 let session = null
+const now = () => new Date().toISOString()
 
 const users = [
   { username: 'alice', uid: 10000, gid: 10000, display_name: 'Alice Example', email: 'alice@example.org', home: '/srv/homes/alice', shell: '/bin/bash', groups: ['family', 'nas-admins', 'nas-users'], admin: true, sudo: true, docker: false, local_login: true, disabled: false, password_set: 1733000000 },
@@ -25,9 +29,10 @@ const groups = [
 ]
 const connect = (n, nfs) => ({ smb_url: `smb://192.168.1.50/${n}`, unc_path: `\\\\192.168.1.50\\${n}`, nfs_path: nfs ? `192.168.1.50:/media/simplenas/data/${n}` : '', hostnames: ['nas.local', '192.168.1.50'] })
 const shares = [
-  { id: 'a1', name: 'Media', path: '/media/simplenas/data/media', comment: 'Movies and music', enabled: true, browseable: true, guest_ok: false, guest_access: 'ro', acl: [{ subject: 'group:family', access: 'rw' }, { subject: 'user:bob', access: 'ro' }], smb: true, nfs: true, nfs_clients: [{ host: '192.168.1.0/24', access: 'rw' }], time_machine: false, time_machine_max_gb: 0, recycle_bin: true, mount_id: 'm1', fstype: 'ext4', posix_acl: true, exists: true, total: 2e12, used: 1.2e12, connect: connect('Media', true) },
-  { id: 'a2', name: 'TimeMachine', path: '/media/simplenas/data/tm', comment: '', enabled: true, browseable: true, guest_ok: false, guest_access: 'ro', acl: [{ subject: 'user:alice', access: 'rw' }], smb: true, nfs: false, nfs_clients: [], time_machine: true, time_machine_max_gb: 500, recycle_bin: false, mount_id: 'm1', fstype: 'ext4', posix_acl: true, exists: true, total: 2e12, used: 1.2e12, connect: connect('TimeMachine') },
-  { id: 'a3', name: 'Stick', path: '/media/simplenas/stick', comment: 'USB stick', enabled: true, browseable: true, guest_ok: true, guest_access: 'rw', acl: [], smb: true, nfs: false, nfs_clients: [], time_machine: false, time_machine_max_gb: 0, recycle_bin: false, mount_id: 'm2', fstype: 'vfat', posix_acl: false, exists: true, total: 64e9, used: 10e9, connect: connect('Stick') },
+  { id: 'a1', name: 'Media', path: '/media/simplenas/data/media', comment: 'Movies and music', enabled: true, browseable: true, guest_ok: false, guest_access: 'ro', acl: [{ subject: 'group:family', access: 'rw' }, { subject: 'user:bob', access: 'ro' }], smb: true, nfs: true, nfs_clients: [{ host: '192.168.1.0/24', access: 'rw' }], time_machine: false, time_machine_max_gb: 0, recycle_bin: true, mount_id: 'm1', fstype: 'ext4', posix_acl: true, exists: true, total: 2e12, used: 1.2e12, connect: connect('Media', true),
+    plugins: { clamav: { on_access: true, max_file_mb: 200, infected_action: 'quarantine' }, 'old-plugin': { keep_me: 1 } } },
+  { id: 'a2', name: 'TimeMachine', path: '/media/simplenas/data/tm', comment: '', enabled: true, browseable: true, guest_ok: false, guest_access: 'ro', acl: [{ subject: 'user:alice', access: 'rw' }], smb: true, nfs: false, nfs_clients: [], time_machine: true, time_machine_max_gb: 500, recycle_bin: false, mount_id: 'm1', fstype: 'ext4', posix_acl: true, exists: true, total: 2e12, used: 1.2e12, connect: connect('TimeMachine'), plugins: {} },
+  { id: 'a3', name: 'Stick', path: '/media/simplenas/stick', comment: 'USB stick', enabled: true, browseable: true, guest_ok: true, guest_access: 'rw', acl: [], smb: true, nfs: false, nfs_clients: [], time_machine: false, time_machine_max_gb: 0, recycle_bin: false, mount_id: 'm2', fstype: 'vfat', posix_acl: false, exists: true, total: 64e9, used: 10e9, connect: connect('Stick'), plugins: {} },
 ]
 const mounts = [
   { id: 'm1', name: 'data', kind: 'disk', source: 'UUID=dead-beef', fstype: 'ext4', options: 'noatime,acl', mountpoint: '/media/simplenas/data', automount: false, mounted: true, total: 2e12, used: 1.2e12, device: '/dev/sda1', present: true, posix_acl: true },
@@ -55,8 +60,152 @@ const containers = [
 const projects = [{ name: 'media', containers: containers.slice(0, 2), running: 1 }, { name: '', containers: [containers[2]], running: 1 }]
 const files = { '': [{ name: 'Movies', is_dir: true, size: 0, mtime: 1733000000, mode: '-rwxrwx---' }, { name: 'Music', is_dir: true, size: 0, mtime: 1733000000, mode: '-rwxrwx---' }, { name: 'readme.txt', is_dir: false, size: 1234, mtime: 1733000000, mode: '-rw-rw----' }, { name: 'holiday.jpg', is_dir: false, size: 3400000, mtime: 1733000000, mode: '-rw-rw----' }], Movies: [{ name: 'film.mkv', is_dir: false, size: 4e9, mtime: 1733000000, mode: '-rw-rw----' }] }
 
+// ---------------------------------------------------------------------------------------------- plugins
+const L = (de, en) => ({ de, en })
+const SECRET = '••••••'
+const pluginSchemas = {
+  clamav: [
+    { key: 'quarantine_dir', type: 'path', label: L('Quarantäne-Verzeichnis', 'Quarantine directory'), help: L('Infizierte Dateien werden hierhin verschoben.', 'Infected files are moved here.'), required: true, default: '/srv/quarantine' },
+    { key: 'update_interval_h', type: 'int', label: L('Signatur-Update (Stunden)', 'Signature update (hours)'), min: 1, max: 168, default: 6, required: true },
+    { key: 'notify', type: 'bool', label: L('Bei Fund benachrichtigen', 'Notify on detection'), help: L('Schreibt einen Eintrag ins Systemprotokoll.', 'Writes an entry to the system log.'), default: true },
+    { key: 'action', type: 'select', label: L('Aktion bei Fund', 'Action on detection'), required: true, default: 'quarantine', options: [
+      { value: 'quarantine', label: L('In Quarantäne verschieben', 'Move to quarantine') }, { value: 'delete', label: L('Löschen', 'Delete') }, { value: 'log', label: L('Nur protokollieren', 'Log only') }] },
+    { key: 'api_token', type: 'password', label: L('API-Token (Threat-Intel)', 'API token (threat intel)'), help: L('Optional.', 'Optional.'), secret: true },
+    { key: 'exclude', type: 'text', label: L('Ausschlüsse (ein Muster je Zeile)', 'Exclusions (one pattern per line)') },
+  ],
+  rclone: [
+    { key: 'remote', type: 'string', label: L('Remote-Name', 'Remote name'), required: true, default: 'gdrive' },
+    { key: 'token', type: 'password', label: L('OAuth-Token', 'OAuth token'), secret: true, required: true },
+    { key: 'bandwidth_mbit', type: 'int', label: L('Bandbreite (MBit/s, 0 = unbegrenzt)', 'Bandwidth (Mbit/s, 0 = unlimited)'), min: 0, max: 10000, default: 0 },
+    { key: 'target_mount', type: 'mount', label: L('Ziel-Laufwerk für Downloads', 'Target mount for downloads') },
+    { key: 'default_share', type: 'share', label: L('Standard-Freigabe', 'Default share') },
+  ],
+  uploaded: [{ key: 'greeting', type: 'string', label: L('Begrüßung', 'Greeting'), default: 'Hallo' }],
+}
+const pluginSettings = {
+  clamav: { quarantine_dir: '/srv/quarantine', update_interval_h: 6, notify: true, action: 'quarantine', api_token: 'real-secret-token', exclude: '*.iso\n*.tmp' },
+  rclone: { remote: 'gdrive', token: 'ya29.secret', bandwidth_mbit: 0, target_mount: 'm1', default_share: 'a1' },
+}
+const clamavShareOptions = [
+  { key: 'on_access', type: 'bool', label: L('Beim Zugriff scannen', 'Scan on access'), help: L('Blockiert infizierte Dateien beim Öffnen (vfs_virusfilter).', 'Blocks infected files on open (vfs_virusfilter).'), default: false },
+  { key: 'max_file_mb', type: 'int', label: L('Max. Dateigröße (MB)', 'Max. file size (MB)'), min: 1, max: 4096, default: 100 },
+  { key: 'infected_action', type: 'select', label: L('Bei Fund', 'On detection'), default: 'quarantine', options: [{ value: 'quarantine', label: L('Quarantäne', 'Quarantine') }, { value: 'delete', label: L('Löschen', 'Delete') }, { value: 'nothing', label: L('Nur melden', 'Report only') }] },
+]
+const pluginList = [
+  { id: 'clamav', name: 'ClamAV', version: '0.1.0', description: L('Virenscanner für Freigaben (vfs_virusfilter) mit geplanten Scans.', 'Antivirus for shares (vfs_virusfilter) with scheduled scans.'), homepage: 'https://github.com/simplenas/plugin-clamav',
+    enabled: true, state: 'running', error: null, health: { status: 'ok', message: 'clamd läuft, Signaturen vom 14.12.2026', details: { signatures: 8912344 } },
+    nav: { label: L('Virenscanner', 'Antivirus'), icon: 'shield-check' }, ui: { mode: 'generic', entry: '', users: false }, has_settings: true, settings: pluginSchemas.clamav, share_options: clamavShareOptions,
+    jobs: [
+      { kind: 'scan', label: L('Freigabe scannen', 'Scan share'), params: [{ key: 'share_id', type: 'share', label: L('Freigabe', 'Share'), required: true }, { key: 'deep', type: 'bool', label: L('Archive entpacken', 'Unpack archives'), default: false }] },
+      { kind: 'freshclam', label: L('Signaturen aktualisieren', 'Update signatures'), params: [] },
+    ],
+    requirements: { ok: true, problems: [] }, update_available: '0.2.0', installed_at: '2026-12-01T10:00:00Z' },
+  { id: 'rclone', name: 'Cloud Sync', version: '1.2.0', description: L('Synchronisiert Freigaben mit Cloud-Speichern über rclone.', 'Synchronises shares with cloud storage via rclone.'), homepage: 'https://github.com/simplenas/plugin-rclone',
+    enabled: true, state: 'running', error: null, health: { status: 'degraded', message: 'Letzte Synchronisation vor 3 Tagen fehlgeschlagen (Quota)', details: {} },
+    nav: { label: L('Cloud-Sync', 'Cloud sync'), icon: 'cloud-upload' }, ui: { mode: 'iframe', entry: 'ui/index.html', users: true }, has_settings: true, settings: pluginSchemas.rclone, share_options: [],
+    jobs: [{ kind: 'sync', label: L('Synchronisieren', 'Synchronise'), params: [{ key: 'share_id', type: 'share', label: L('Freigabe', 'Share'), required: true }, { key: 'direction', type: 'select', label: L('Richtung', 'Direction'), options: [{ value: 'up', label: L('Hochladen', 'Upload') }, { value: 'down', label: L('Herunterladen', 'Download') }] }] }],
+    requirements: { ok: true, problems: [] }, update_available: null, installed_at: '2026-11-20T08:30:00Z' },
+  { id: 'example', name: 'Example', version: '0.1.0', description: L('Beispiel-Plugin aus dem Repository (Vorlage).', 'Example plugin from the repository (template).'), homepage: '',
+    enabled: true, state: 'error', error: 'Handshake fehlgeschlagen: GET /v1/manifest antwortete nicht innerhalb von 10 s (5 Abstürze in 10 min)', health: { status: 'error', message: 'Prozess beendet (Exit 1)', details: {} },
+    nav: { label: L('Beispiel', 'Example'), icon: 'puzzle' }, ui: { mode: 'none', entry: '', users: false }, has_settings: false, settings: [], share_options: [], jobs: [],
+    requirements: { ok: false, problems: ['Benötigt mindestens 3072 MB RAM (vorhanden: 2048 MB)'] }, update_available: null, installed_at: '2026-12-10T17:45:00Z' },
+]
+const catalogSrc = [
+  { id: 'clamav', name: 'ClamAV', version: '0.2.0', description: L('Virenscanner für Freigaben (vfs_virusfilter).', 'Antivirus for shares (vfs_virusfilter).'), homepage: 'https://github.com/simplenas/plugin-clamav', installable: true, problems: [] },
+  { id: 'rclone', name: 'Cloud Sync', version: '1.2.0', description: L('Synchronisiert Freigaben mit Cloud-Speichern.', 'Synchronises shares with cloud storage.'), homepage: 'https://github.com/simplenas/plugin-rclone', installable: true, problems: [] },
+  { id: 'syncthing', name: 'Syncthing', version: '0.3.1', description: L('Peer-to-Peer-Synchronisation zwischen Geräten.', 'Peer-to-peer synchronisation between devices.'), homepage: 'https://syncthing.net', installable: true, problems: [] },
+  { id: 'zfs-tools', name: 'ZFS Tools', version: '0.1.0', description: L('Snapshots und Scrubs für ZFS-Pools.', 'Snapshots and scrubs for ZFS pools.'), homepage: '', installable: false, problems: ['Benötigt Kern >= 0.4.0', 'Architektur arm64 nicht unterstützt'] },
+]
+const pluginLogs = (id) => Array.from({ length: 40 }, (_, i) => `${new Date(Date.now() - (40 - i) * 60000).toISOString()} plugin.${id} ${i % 7 === 0 ? 'WARN' : 'INFO'} ${['health check ok', 'settings pushed', 'job scan finished (0 infected)', 'reloading signatures', 'share-config hook for "Media"'][i % 5]}`)
+const tasks = {}
+let taskSeq = 1
+function findPlugin(id) { return pluginList.find((p) => p.id === id) }
+function pluginOrFail(id) { const p = findPlugin(id); if (!p) throw [404, { error: 'plugin not found', code: 'not_found' }]; return p }
+function maskSettings(id) {
+  const schema = pluginSchemas[id] || []
+  const out = { ...(pluginSettings[id] || {}) }
+  for (const f of schema) if ((f.secret || f.type === 'password') && out[f.key]) out[f.key] = SECRET
+  return out
+}
+function startTask(pluginId, { fail = '', version = '0.1.0', name = pluginId } = {}) {
+  const id = `t${taskSeq++}`
+  const phases = ['downloading', 'verifying', 'extracting', 'installing', 'done']
+  tasks[id] = { id, phase: phases[0], message: 'Lade simplenas-plugin-' + pluginId + '.tar.gz', ok: null, plugin_id: pluginId }
+  let i = 0
+  const step = () => {
+    i++
+    const t = tasks[id]
+    if (fail && phases[i] === fail) { t.phase = 'failed'; t.ok = false; t.message = 'Prüfsumme stimmt nicht (erwartet 3b1f…, erhalten 9c2a…)'; return }
+    t.phase = phases[i]
+    t.message = { verifying: 'SHA-256 wird geprüft', extracting: 'Entpacke nach /usr/lib/simplenas/plugins/' + pluginId + '.new', installing: 'Manifest geprüft, Anforderungen ok', done: 'Installiert' }[t.phase] || ''
+    if (t.phase === 'done') {
+      t.ok = true
+      const existing = findPlugin(pluginId)
+      if (existing) { existing.version = version; existing.update_available = null; existing.installed_at = now() }
+      else pluginList.push({ id: pluginId, name, version, description: L('Frisch installiert.', 'Freshly installed.'), homepage: '', enabled: false, state: 'installed', error: null, health: { status: 'unknown', message: '', details: {} }, nav: { label: L(name, name), icon: 'package' }, ui: { mode: 'generic', entry: '', users: false }, has_settings: !!pluginSchemas[pluginId], settings: pluginSchemas[pluginId] || [], share_options: [], jobs: [], requirements: { ok: true, problems: [] }, update_available: null, installed_at: now() })
+      return
+    }
+    setTimeout(step, 1200)
+  }
+  setTimeout(step, 1200)
+  return { task: id }
+}
+function setState(p, state, delayed) {
+  p.state = state
+  if (delayed) setTimeout(() => { if (p.state === state) { p.state = delayed; if (delayed === 'running' && p.health) p.health.status = p.health.status === 'unknown' ? 'ok' : p.health.status } }, 2500)
+}
+
+// ---------------------------------------------------------------------------------------------- update / backups
+const breaking = !!process.env.MOCK_UPGRADE
+const update = {
+  current: 'v0.2.0', arch: 'arm64', source: 'github', repo: 'simplenas/simplenas', channel: 'stable', check: true, auto_install: false,
+  checked_at: '2026-12-14T01:00:00Z', check_error: null,
+  latest: { version: breaking ? 'v1.0.0' : 'v0.3.0', published: '2026-12-13T18:00:00Z', url: 'https://github.com/simplenas/simplenas/releases/tag/v0.3.0', breaking, asset: `simplenas_${breaking ? 'v1.0.0' : 'v0.3.0'}_linux-arm64.tar.gz`,
+    notes: '## Neu\n\n- Plugin-System mit Katalog, Upload und generischem Formular\n- Update aus der Oberfläche mit Backup und Rollback\n- Zeitplaner (API)\n\n## Behoben\n\n- Samba-Neustart nach Freigabe-Änderung dauerte zu lange\n- NFS-Export für Netze mit Präfix /8' + (breaking ? '\n\n## Breaking\n\n- Dokumentformat der Freigaben geändert (Migration 0002-share-plugins)' : '') },
+  available: true, kind: breaking ? 'upgrade' : 'update',
+  status: { phase: 'idle', ok: null, message: '', from: '', to: '', mode: 'update', started: null, updated: null, active: false, log: '/var/log/simplenas-install.log' },
+  rollback_available: false,
+}
+let prevVersion = ''
+function runUpdate(phases, { to, mode }) {
+  if (update.status.active) throw [409, { error: 'an update is already running', code: 'update_running' }]
+  const from = update.current
+  update.status = { ...update.status, phase: phases[0], ok: null, message: '', from, to, mode, started: now(), updated: now(), active: true }
+  let i = 0
+  const step = () => {
+    i++
+    const st = update.status
+    st.phase = phases[i]
+    st.updated = now()
+    st.message = { downloading: `Lade ${update.latest?.asset || 'Archiv'}`, verifying: 'SHA256SUMS geprüft', staging: 'Entpackt nach /var/lib/simplenas/update/' + to, planning: breaking ? '1 breaking Migration anstehend' : '2 Migrationen anstehend', backup: 'simplenas-backup-' + from + '-' + now().slice(0, 10).replace(/-/g, '') + '.tar.gz', packages: 'Keine neuen Pakete', binary: 'simplenas → simplenas.prev', host: 'Samba/NFS/Avahi/Firewall erneut angewendet', migrating: 'Applying 2 migrations', restarting: 'Warte auf GET /api/v1/public/info', done: `Aktualisiert von ${from} auf ${to}`, failed: 'install.sh exited with 1 (siehe Log)', upgrade_required: 'Breaking Migration 0002-share-plugins; mit --upgrade erneut starten', rolled_back: `Zurück auf ${to}` }[st.phase] || ''
+    if (['done', 'failed', 'upgrade_required', 'rolled_back'].includes(st.phase)) {
+      st.active = false
+      st.ok = st.phase === 'done' || st.phase === 'rolled_back'
+      if (st.phase === 'done') { prevVersion = from; update.current = to; update.latest = null; update.available = false; update.kind = null; update.rollback_available = true }
+      if (st.phase === 'rolled_back') { update.current = to; update.rollback_available = false; update.latest = { version: from, published: now(), url: '', breaking: false, asset: `simplenas_${from}_linux-arm64.tar.gz`, notes: 'Erneut verfügbar nach Rollback.' }; update.available = true; update.kind = 'update' }
+      return
+    }
+    setTimeout(step, 2000)
+  }
+  setTimeout(step, 2000)
+}
+const ALL = ['downloading', 'verifying', 'staging', 'planning', 'backup', 'packages', 'binary', 'host', 'migrating', 'restarting', 'done']
+function installUpdate(version, upgrade, uploaded) {
+  const to = version || update.latest?.version || 'v0.3.1'
+  const isBreaking = (update.latest && update.latest.version === to && update.latest.breaking) || update.kind === 'upgrade'
+  let phases = uploaded ? ALL.slice(2) : ALL
+  if (isBreaking && !upgrade) phases = [...phases.slice(0, phases.indexOf('planning') + 1), 'upgrade_required']
+  if (version === 'v9.9.9') phases = [...phases.slice(0, phases.indexOf('binary') + 1), 'failed']
+  runUpdate(phases, { to, mode: upgrade ? 'upgrade' : 'update' })
+}
+let backups = [
+  { name: 'simplenas-backup-v0.2.0-20261213-010203.tar.gz', path: '/var/lib/simplenas/backups/simplenas-backup-v0.2.0-20261213-010203.tar.gz', size: 184320, created: '2026-12-13T01:02:03Z', version: 'v0.2.0', reason: 'update', hostname: 'nas', has_ldap: true },
+  { name: 'simplenas-backup-v0.1.9-20261201-230000.tar.gz', path: '/var/lib/simplenas/backups/simplenas-backup-v0.1.9-20261201-230000.tar.gz', size: 171008, created: '2026-12-01T23:00:00Z', version: 'v0.1.9', reason: 'manual', hostname: 'nas', has_ldap: true },
+]
+
+// ---------------------------------------------------------------------------------------------- routes
 const routes = {
-  'GET /public/info': () => ({ hostname: 'nas', version: 'mock', https: false }),
+  'GET /public/info': () => ({ hostname: 'nas', version: 'mock', https: false, maintenance: process.env.MOCK_MAINTENANCE ? 'upgrade_required' : null, protocols: [1] }),
   'POST /auth/login': (b) => { session = b.username === 'alice' ? alice : admin; return { user: session, csrf: 'csrf' } },
   'POST /auth/logout': () => { session = null; return { ok: true } },
   'GET /auth/me': () => (session ? { user: session, csrf: 'csrf' } : [401, { error: 'login required', code: 'unauthenticated' }]),
@@ -67,15 +216,77 @@ const routes = {
   'GET /settings': () => ({ http: { enabled: true, port: 80, redirect_https: true }, https: { enabled: true, port: 443 }, samba: { workgroup: 'WORKGROUP', netbios_name: 'NAS', server_string: 'SimpleNAS', homes_share: true }, nfs: { default_clients: '' }, ldap: { base_dn: 'dc=simplenas,dc=lan', uri: 'ldaps://127.0.0.1', home_base: '/srv/homes', users_group: 'nas-users', admin_group: 'nas-admins', sudo_group: 'nas-sudo', docker_group: 'nas-docker' }, storage: { mount_base: '/media/simplenas' }, local_admin: { enabled: true, username: 'admin' }, session: { ttl_hours: 12 }, optional_services: [] }),
   'GET /settings/tls': () => ({ server: { subject: 'CN=nas,O=SimpleNAS', issuer: 'CN=NAS CA,O=SimpleNAS', not_before: '2026-01-01T00:00:00Z', not_after: '2028-04-01T00:00:00Z', dns_names: ['nas', 'nas.local', 'localhost'], ips: ['127.0.0.1', '192.168.1.50'], own_ca: true }, ca: {}, hosts: [] }),
   'GET /users': () => users, 'GET /groups': () => groups, 'GET /shares': () => shares,
+  'POST /shares': (b) => { const sh = { id: 'a' + (shares.length + 1), fstype: 'ext4', posix_acl: true, exists: true, total: 2e12, used: 1e11, connect: connect(b.name, b.nfs), ...b, plugins: b.plugins || {} }; shares.push(sh); return { share: sh } },
   'GET /me/shares': () => shares.map((s) => ({ ...s, write: s.name !== 'Media' })),
   'GET /storage/devices': () => devices, 'GET /storage/mounts': () => mounts, 'GET /storage/raid': () => arrays,
   'GET /storage/filesystems': () => ({ filesystems: ['ext4', 'xfs', 'btrfs', 'zfs', 'ntfs', 'exfat', 'vfat'].map((t) => ({ type: t, available: t !== 'zfs', posix_acl: ['ext4', 'xfs', 'btrfs', 'zfs'].includes(t), note: t === 'zfs' ? 'kernel module required' : '' })), zfs: false, mdadm: true, mount_base: '/media/simplenas' }),
-  'GET /storage/browse': () => ({ path: '/media/simplenas', parent: '/media', dirs: [{ name: 'data', path: '/media/simplenas/data' }, { name: 'stick', path: '/media/simplenas/stick' }] }),
+  'GET /storage/browse': (_, q) => { const p = q.get('path') || '/media/simplenas'; return { path: p, parent: path.posix.dirname(p), dirs: p === '/' ? [{ name: 'media', path: '/media' }, { name: 'srv', path: '/srv' }] : p.startsWith('/srv') ? [{ name: 'quarantine', path: '/srv/quarantine' }, { name: 'homes', path: '/srv/homes' }] : [{ name: 'data', path: '/media/simplenas/data' }, { name: 'stick', path: '/media/simplenas/stick' }] } },
   'GET /docker/info': () => ({ available: true, info: { version: '26.1.3', api_version: '1.45', containers: 3, containers_running: 2, images: 12, compose_version: '2.27.1' } }),
   'GET /docker/containers': () => ({ available: true, containers, projects }),
   'GET /files/roots': () => [{ id: 'home', name: 'Home (alice)', path: '/srv/homes/alice', writable: true, kind: 'home' }, { id: 'share:a1', name: 'Media', path: '/media/simplenas/data/media', writable: true, kind: 'share' }, { id: 'share:a3', name: 'Stick', path: '/media/simplenas/stick', writable: false, kind: 'share' }],
   'GET /files/list': (_, q) => files[q.get('path') || ''] || [],
+
+  // plugins
+  'GET /plugins': () => ({ plugins: pluginList, protocol: 1, catalog_configured: !process.env.MOCK_NO_CATALOG }),
+  'GET /plugins/catalog': () => ({ plugins: catalogSrc.map((c) => { const inst = findPlugin(c.id); return { ...c, installed_version: inst ? inst.version : '', update_available: !!inst && inst.version !== c.version } }), error: null }),
+  'POST /plugins/install': (b) => {
+    if (b.url) return [202, startTask(b.url.split('/').pop().replace(/^simplenas-plugin-|[_.].*$/g, '') || 'external', { fail: b.sha256 ? '' : 'verifying', name: 'External' })]
+    const c = catalogSrc.find((x) => x.id === b.id)
+    if (!c) throw [404, { error: 'not in catalog', code: 'not_found' }]
+    if (!c.installable) throw [400, { error: c.problems.join('; '), code: 'bad_request' }]
+    return [202, startTask(c.id, { version: c.version, name: c.name })]
+  },
+  'POST /plugins/upload': () => [202, startTask('uploaded', { version: '0.0.1', name: 'Uploaded Plugin' })],
+  'GET /system/update': () => update,
+  'POST /system/update/check': () => { update.checked_at = now(); update.check_error = null; return update },
+  'POST /system/update/install': (b) => { installUpdate(b.version, !!b.upgrade, false); return [202, { ok: true }] },
+  'POST /system/update/upload': (_, q, __, req) => { installUpdate('', /name="upgrade"\r\n\r\ntrue/.test(req.rawBody || ''), true); return [202, { ok: true }] },
+  'POST /system/update/rollback': () => { if (!update.rollback_available) throw [409, { error: 'no previous version', code: 'no_rollback' }]; runUpdate(['staging', 'binary', 'host', 'restarting', 'rolled_back'], { to: prevVersion || 'v0.2.0', mode: 'rollback' }); return [202, { ok: true }] },
+  'GET /system/backups': () => ({ backups }),
+  'POST /system/backups': (b) => { const ts = now(); const name = `simplenas-backup-${update.current}-${ts.slice(0, 19).replace(/[-:T]/g, '').replace(/^(\d{8})/, '$1-')}.tar.gz`; const bk = { name, path: '/var/lib/simplenas/backups/' + name, size: 180000 + Math.floor(Math.random() * 20000), created: ts, version: update.current, reason: b.reason || 'manual', hostname: 'nas', has_ldap: true }; backups.unshift(bk); return [201, bk] },
 }
+const dyn = [
+  ['PUT', /^\/shares\/(?<id>[^/]+)$/, (b, _q, p) => { const i = shares.findIndex((s) => s.id === p.id); if (i < 0) throw [404, { error: 'not found', code: 'not_found' }]; shares[i] = { ...shares[i], ...b, plugins: b.plugins || shares[i].plugins || {} }; return { share: shares[i] } }],
+  ['DELETE', /^\/shares\/(?<id>[^/]+)$/, (_b, _q, p) => { const i = shares.findIndex((s) => s.id === p.id); if (i >= 0) shares.splice(i, 1); return [204, null] }],
+  ['GET', /^\/plugins\/tasks\/(?<id>[^/]+)$/, (_b, _q, p) => tasks[p.id] || [404, { error: 'task not found', code: 'not_found' }]],
+  ['GET', /^\/plugins\/(?<id>[^/]+)$/, (_b, _q, p) => ({ plugin: pluginOrFail(p.id), manifest: { id: p.id, protocol: 1, exec: 'bin/' + p.id } })],
+  ['GET', /^\/plugins\/(?<id>[^/]+)\/settings$/, (_b, _q, p) => { pluginOrFail(p.id); return { settings: maskSettings(p.id), schema: pluginSchemas[p.id] || [] } }],
+  ['PUT', /^\/plugins\/(?<id>[^/]+)\/settings$/, (b, _q, p) => {
+    pluginOrFail(p.id)
+    const incoming = b.settings || {}
+    if (p.id === 'clamav' && incoming.quarantine_dir && !String(incoming.quarantine_dir).startsWith('/')) throw [400, { error: 'must be an absolute path', code: 'invalid_settings', field: 'quarantine_dir' }]
+    if (p.id === 'rclone' && incoming.remote === 'invalid') throw [400, { error: 'unknown remote "invalid" (rclone listremotes)', code: 'invalid_settings', field: 'remote' }]
+    pluginSettings[p.id] = { ...(pluginSettings[p.id] || {}), ...incoming }
+    return { settings: maskSettings(p.id), schema: pluginSchemas[p.id] || [] }
+  }],
+  ['POST', /^\/plugins\/(?<id>[^/]+)\/enable$/, (_b, _q, p) => { const pl = pluginOrFail(p.id); pl.enabled = true; pl.error = null; setState(pl, 'starting', pl.id === 'example' ? 'error' : 'running'); if (pl.id === 'example') setTimeout(() => (pl.error = 'Handshake fehlgeschlagen: Protokoll nicht unterstützt'), 2500); return { plugin: pl } }],
+  ['POST', /^\/plugins\/(?<id>[^/]+)\/disable$/, (_b, _q, p) => { const pl = pluginOrFail(p.id); pl.enabled = false; pl.error = null; pl.state = 'stopped'; return { plugin: pl } }],
+  ['POST', /^\/plugins\/(?<id>[^/]+)\/restart$/, (_b, _q, p) => { const pl = pluginOrFail(p.id); if (!pl.enabled) throw [409, { error: 'plugin is disabled', code: 'plugin_not_running' }]; setState(pl, 'restarting', 'running'); return { plugin: pl } }],
+  ['DELETE', /^\/plugins\/(?<id>[^/]+)$/, (_b, q, p) => { const i = pluginList.findIndex((x) => x.id === p.id); if (i < 0) throw [404, { error: 'plugin not found', code: 'not_found' }]; pluginList.splice(i, 1); if (q.get('purge') === 'true') delete pluginSettings[p.id]; return [204, null] }],
+  ['GET', /^\/plugins\/(?<id>[^/]+)\/log$/, (_b, q, p) => { pluginOrFail(p.id); return { lines: pluginLogs(p.id).slice(-Number(q.get('tail') || 200)) } }],
+  ['GET', /^\/plugins\/(?<id>[^/]+)\/api\/status$/, (_b, _q, p, req) => ({ ok: true, plugin: p.id, user: req.headers['x-simplenas-user'] || (session && session.username), message: 'Hello from the plugin process', last_sync: '2026-12-11T03:00:00Z', remotes: ['gdrive', 'onedrive'] })],
+  ['GET', /^\/system\/backups\/(?<name>[^/]+)$/, (_b, _q, p) => { if (!backups.find((x) => x.name === p.name)) throw [404, { error: 'not found', code: 'not_found' }]; return ['download', p.name] }],
+  ['DELETE', /^\/system\/backups\/(?<name>[^/]+)$/, (_b, _q, p) => { backups = backups.filter((x) => x.name !== p.name); return [204, null] }],
+]
+function match(method, pathname) {
+  const key = `${method} ${pathname}`
+  if (routes[key]) return { h: routes[key], params: {} }
+  for (const [m, re, h] of dyn) {
+    if (m !== method) continue
+    const r = re.exec(pathname)
+    if (r) return { h, params: r.groups || {} }
+  }
+  return null
+}
+
+// A tiny plugin UI for the iframe mode: same origin, talks to the proxied plugin API.
+const pluginUiPage = (id) => `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>${id} UI</title>
+<style>body{font:14px ui-sans-serif,system-ui,sans-serif;margin:0;padding:1.2rem;color:#0f172a;background:#fff}@media(prefers-color-scheme:dark){body{color:#e5e7eb;background:#121a2b}}
+.box{border:1px solid rgba(127,127,127,.3);border-radius:12px;padding:1rem;max-width:560px}code{font-family:ui-monospace,monospace}button{font:inherit;padding:.4rem .8rem;border-radius:8px;border:1px solid rgba(127,127,127,.5);background:transparent;color:inherit;cursor:pointer}</style></head>
+<body><div class="box"><h2 style="margin-top:0">Plugin-Oberfläche: ${id}</h2><p>Diese Seite wird vom Plugin-Paket unter <code>/plugins/${id}/ui/</code> ausgeliefert und spricht über <code>/api/v1/plugins/${id}/api/…</code> mit dem Plugin-Prozess.</p>
+<button id="b">Status laden</button><pre id="o" style="white-space:pre-wrap"></pre></div>
+<script>document.getElementById('b').onclick=async()=>{const r=await fetch('/api/v1/plugins/${id}/api/status',{credentials:'same-origin'});document.getElementById('o').textContent=JSON.stringify(await r.json(),null,2)};document.getElementById('b').click()</script></body></html>`
+
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2' }
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x')
@@ -83,17 +294,28 @@ http.createServer((req, res) => {
     let body = ''
     req.on('data', (c) => (body += c))
     req.on('end', () => {
-      const key = `${req.method} ${url.pathname.slice(7)}`
-      let handler = routes[key]
+      req.rawBody = body
+      const m = match(req.method, url.pathname.slice(7))
+      let handler = m?.h
       if (!handler && req.method !== 'GET') handler = () => ({ ok: true })
       if (!handler) { res.writeHead(404, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'not found', code: 'not_found' })) }
-      let out = handler(body ? JSON.parse(body) : {}, url.searchParams)
-      let status = 200
+      let parsed = {}
+      if (body && (req.headers['content-type'] || '').includes('application/json')) { try { parsed = JSON.parse(body) } catch { parsed = {} } }
+      let out, status = 200
+      try { out = handler(parsed, url.searchParams, m?.params || {}, req) } catch (e) { if (Array.isArray(e)) out = e; else { console.error(e); out = [500, { error: String(e), code: 'internal' }] } }
+      if (Array.isArray(out) && out[0] === 'download') { res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="${out[1]}"` }); return res.end(Buffer.from('mock backup archive')) }
       if (Array.isArray(out) && typeof out[0] === 'number') [status, out] = out
+      if (status === 204) { res.writeHead(204); return res.end() }
       res.writeHead(status, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(out))
     })
     return
+  }
+  const ui = /^\/plugins\/(?<id>[a-z][a-z0-9-]*)\/ui\//.exec(url.pathname)
+  if (ui) {
+    if (!findPlugin(ui.groups.id)) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('plugin not found') }
+    res.writeHead(200, { 'Content-Type': 'text/html', 'X-Frame-Options': 'SAMEORIGIN' })
+    return res.end(pluginUiPage(ui.groups.id))
   }
   let p = path.join(dist, decodeURIComponent(url.pathname))
   if (!fs.existsSync(p) || fs.statSync(p).isDirectory()) p = path.join(dist, 'index.html')
