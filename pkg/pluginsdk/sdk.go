@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -310,12 +309,12 @@ func Identity(r *http.Request) (user string, admin bool, groups []string) {
 	return
 }
 
+// collect gathers hook log lines for the response; the core shows them in
+// the plugin log, so they are not echoed to stderr (that would duplicate them).
 func collect(sb *strings.Builder) Logf {
 	return func(format string, a ...any) {
-		line := fmt.Sprintf(format, a...)
-		sb.WriteString(line)
+		sb.WriteString(fmt.Sprintf(format, a...))
 		sb.WriteByte('\n')
-		log.Println(line) // also reaches the core's log via stderr
 	}
 }
 

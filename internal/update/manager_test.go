@@ -334,10 +334,16 @@ func TestRollback(t *testing.T) {
 	if got := fr.find("systemd-run"); got[10] != filepath.Join(m.updateDir(), CurrentDirName, "install.sh") {
 		t.Fatalf("staged copy not preferred: %q", got)
 	}
-	// Missing backup file -> not available.
+	// A missing backup file does not block the rollback (the binary alone is
+	// restored, as after an update from a version without a backup command);
+	// a missing previous binary does.
 	os.Remove(bk)
+	if !m.RollbackAvailable() {
+		t.Fatal("rollback must only need the previous binary")
+	}
+	os.Remove(m.Binary + ".prev")
 	if m.RollbackAvailable() {
-		t.Fatal("rollback must need the backup file")
+		t.Fatal("rollback must need the previous binary")
 	}
 	if v := m.View(context.Background()); v.RollbackAvailable {
 		t.Fatal("view rollback_available")

@@ -263,19 +263,12 @@ func (m *Manager) Active(ctx context.Context) bool { return unitActive(ctx, m.ru
 
 // RollbackAvailable reports whether the previous binary and the backup of
 // the last update both exist.
+// RollbackAvailable reports whether install.sh --rollback has something to
+// restore: the previous binary. The backup of the last update is optional
+// (an update from a version without a backup command restores the binary
+// only, as install.sh says).
 func (m *Manager) RollbackAvailable() bool {
-	if _, err := os.Stat(m.Binary + ".prev"); err != nil {
-		return false
-	}
-	b, err := os.ReadFile(filepath.Join(m.updateDir(), LastBackupName))
-	if err != nil {
-		return false
-	}
-	p := strings.TrimSpace(string(b))
-	if p == "" {
-		return false
-	}
-	_, err = os.Stat(p)
+	_, err := os.Stat(m.Binary + ".prev")
 	return err == nil
 }
 

@@ -36,7 +36,7 @@ release: web
 	install -m 0644 README.md $(PKG_DIR)/README.md
 	cp -R docs $(PKG_DIR)/docs
 	echo "$(VERSION)" > $(PKG_DIR)/VERSION
-	COPYFILE_DISABLE=1 tar -C build/pkg -czf $(TARBALL) simplenas-$(VERSION)
+	COPYFILE_DISABLE=1 tar --no-xattrs -C build/pkg -czf $(TARBALL) simplenas-$(VERSION)
 	rm -rf build/pkg
 	cd build && $(SHA256) *.tar.gz > SHA256SUMS
 	@ls -lh $(TARBALL) && cat build/SHA256SUMS
@@ -52,7 +52,7 @@ plugin-example:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(PLUGIN_ARCH) go build -trimpath -ldflags "-s -w -X main.Version=$(PLUGIN_VERSION)" -o build/plugin-example/example/bin/simplenas-plugin-example ./plugins/example
 	cp -R plugins/example/ui build/plugin-example/example/ui
 	install -m 0644 plugins/example/README.md build/plugin-example/example/README.md
-	COPYFILE_DISABLE=1 tar -C build/plugin-example -czf build/simplenas-plugin-example_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz example
+	COPYFILE_DISABLE=1 tar --no-xattrs -C build/plugin-example -czf build/simplenas-plugin-example_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz example
 	cd build && $(SHA256) simplenas-plugin-example_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz > simplenas-plugin-example_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz.sha256
 	rm -rf build/plugin-example
 	@ls -lh build/simplenas-plugin-example_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz && cat build/simplenas-plugin-example_$(PLUGIN_VERSION)_linux-$(PLUGIN_ARCH).tar.gz.sha256

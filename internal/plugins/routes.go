@@ -265,13 +265,20 @@ func (m *Manager) ServeUI(identity IdentityFunc) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
-		st, err := os.Stat(full)
+		f, err := os.Open(full)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+		st, err := f.Stat()
 		if err != nil || st.IsDir() {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		http.ServeFile(w, r, full)
+		// ServeContent, not ServeFile: ServeFile redirects ".../index.html" to "./".
+		http.ServeContent(w, r, filepath.Base(full), st.ModTime(), f)
 	}
 }

@@ -12,7 +12,8 @@ export default defineConfig({
   build: { outDir: 'dist', emptyOutDir: true, sourcemap: false, chunkSizeWarningLimit: 900 },
   server: {
     port: 5173,
-    proxy: { '/api': { target, changeOrigin: true, secure: false }, '/plugins': { target, changeOrigin: true, secure: false } },
+    // Only plugin UI assets go to the NAS; the SPA route /plugins itself stays local.
+    proxy: { '/api': { target, changeOrigin: true, secure: false }, '^/plugins/[^/]+/ui/': { target, changeOrigin: true, secure: false } },
   },
   // Unit tests for the pure helpers in src/lib (no DOM needed).
   test: {
