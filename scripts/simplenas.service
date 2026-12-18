@@ -6,7 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/simplenas -config /etc/simplenas/config.yaml serve
+ExecStart=/opt/simplenas/bin/simplenas -config /etc/simplenas/config.yaml serve
 Restart=on-failure
 RestartSec=3
 # Runs as root on purpose: it manages mounts, mdadm, Samba and LDAP.

@@ -104,7 +104,7 @@ Ohne Optionen stellt das Skript zuerst die übernommenen lokalen Konten wieder h
 
 ## Plugins
 
-Plugins sind eigenständige Programme, die der Dienst startet und überwacht und über ein versioniertes HTTP/JSON-Protokoll auf Unix-Sockets anspricht. Sie liegen unter `/usr/lib/simplenas/plugins/<id>/`, bringen ein Manifest (`plugin.json`) mit Einstellungen, Freigabe-Optionen, Job-Arten und Navigationseintrag mit und bekommen vom Kern eine API für Freigaben, Mounts, Pakete, systemd-Units und Zeitpläne. Installation in der Oberfläche unter **Plugins** (Archiv hochladen oder aus dem Katalog `update.plugin_catalog`) oder per CLI:
+Plugins sind eigenständige Programme, die der Dienst startet und überwacht und über ein versioniertes HTTP/JSON-Protokoll auf Unix-Sockets anspricht. Sie liegen unter `/opt/simplenas/plugins/<id>/`, bringen ein Manifest (`plugin.json`) mit Einstellungen, Freigabe-Optionen, Job-Arten und Navigationseintrag mit und bekommen vom Kern eine API für Freigaben, Mounts, Pakete, systemd-Units und Zeitpläne. Installation in der Oberfläche unter **Plugins** (Archiv hochladen oder aus dem Katalog `update.plugin_catalog`) oder per CLI:
 
 ```bash
 sudo simplenas plugin install simplenas-plugin-example_0.1.0_linux-arm64.tar.gz --sha256 <hex>
@@ -141,7 +141,7 @@ Die ausführliche Beschreibung (Komponenten, Dateilayout, Plugin-Protokoll, Upda
    │        │         │          │        │   │ unix:/run/simplenas/*.sock
  slapd   smbd/nmbd  nfs-server  systemd  dockerd │
  (LDAPS)  (ldapsam)  (exports.d) (.mount) (socket) ▼
-   ▲                                   Plugin-Prozesse (/usr/lib/simplenas/plugins)
+   ▲                                   Plugin-Prozesse (/opt/simplenas/plugins)
  sssd (NSS/PAM auf dem Pi und auf Linux-Clients)
 ```
 
@@ -156,7 +156,7 @@ Die ausführliche Beschreibung (Komponenten, Dateilayout, Plugin-Protokoll, Upda
 - **Versionen und Migrationen**: Semver-Tags im Binary (`simplenas version`), Migrations-Ledger `/var/lib/simplenas/schema.json`; nicht-breaking Migrationen laufen beim Start automatisch, breaking nur mit `--upgrade`.
 - **Scheduler**: Zeitpläne in `schedules.json`, Lauf-Historie unter `runs/`; Kern-Jobs `core.update-check`, `core.backup`, `core.prune-backups`, `core.compose-update`, Plugin-Jobs `plugin.<id>.<kind>`.
 
-Wichtige Pfade: `/etc/simplenas/config.yaml` (Konfiguration), `/etc/simplenas/ldap.secret` (LDAP-Admin-Passwort), `/var/lib/simplenas/` (Freigaben, Mounts, Plugins, Zeitpläne, Backups), `/usr/lib/simplenas/plugins/` (Plugin-Pakete), `/srv/compose/` (in der Oberfläche bereitgestellte Compose-Projekte, `docker.compose_dir`), `/var/log/simplenas-install.log`, `journalctl -u simplenas`.
+Wichtige Pfade: `/opt/simplenas/` (Programm, Plugin-Pakete und Kopien von `install.sh`/`uninstall.sh`; `/usr/local/bin/simplenas` ist ein Link darauf, Installationen bis v0.3.3 ziehen beim nächsten Update automatisch dorthin um), `/etc/simplenas/config.yaml` (Konfiguration), `/etc/simplenas/ldap.secret` (LDAP-Admin-Passwort), `/var/lib/simplenas/` (Freigaben, Mounts, Plugins, Zeitpläne, Backups), `/srv/compose/` (in der Oberfläche bereitgestellte Compose-Projekte, `docker.compose_dir`), `/var/log/simplenas-install.log`, `journalctl -u simplenas`.
 
 ## Entwicklung
 

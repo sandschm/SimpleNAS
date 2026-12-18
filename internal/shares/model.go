@@ -114,7 +114,8 @@ func ValidName(n string) bool {
 func ValidHost(h string) bool { return hostRe.MatchString(h) }
 
 var forbiddenPrefixes = []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot", "/proc", "/sys", "/dev", "/run",
-	"/root", "/tmp", "/var/tmp", "/var/lib", "/var/log", "/var/cache", "/var/spool", "/var/run", "/snap", "/lost+found"}
+	"/root", "/tmp", "/var/tmp", "/var/lib", "/var/log", "/var/cache", "/var/spool", "/var/run", "/snap", "/lost+found",
+	"/opt/simplenas"} // the daemon and its plugins run as root from there
 
 // PathAllowed rejects system locations, top-level directories (such as
 // /var or /home, whose permissions must not be rewritten) and the given

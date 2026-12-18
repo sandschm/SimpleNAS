@@ -49,7 +49,7 @@ schreibt, steht in [plugins.md](plugins.md).
 └───┼─────────────────────────────────┼────────────────────────────┘
     │                                 │  Kindprozesse, überwacht
 ┌───┴─────────────┐   ┌───────────────┴────────────┐
-│ Plugin "clamav" │   │ Plugin "cloud-sync" (rclone)│  …  /usr/lib/simplenas/plugins/<id>/
+│ Plugin "clamav" │   │ Plugin "cloud-sync" (rclone)│  …  /opt/simplenas/plugins/<id>/
 └─────────────────┘   └────────────────────────────┘
         │ apt, systemd, smb.conf-Fragmente, Zeitpläne, Events  (über die Kern-API)
 ┌───────▼──────────────────── Host (Ubuntu / Raspberry Pi OS) ─────┐
@@ -82,7 +82,11 @@ Plugin-Optionen (Abschnitt 7.9).
 ## 3. Dateilayout auf dem Host
 
 ```
-/usr/local/bin/simplenas                 Binary (Update legt simplenas.prev daneben)
+/opt/simplenas/                          alle Programmdateien (gehört root, nicht als Freigabe erlaubt)
+  bin/simplenas                          Binary (Update legt simplenas.prev daneben)
+  plugins/<id>/                          installiertes Plugin-Paket (plugin.json, bin/, ui/)
+  install.sh, uninstall.sh, simplenas.service   Kopien für Rollback und Deinstallation
+/usr/local/bin/simplenas                 Link auf /opt/simplenas/bin/simplenas
 /etc/simplenas/
   config.yaml                            Daemon-Konfiguration (0600)
   ldap.secret, tls/, credentials/        Geheimnisse (0600)
@@ -98,7 +102,6 @@ Plugin-Optionen (Abschnitt 7.9).
   local-users/                           übernommene lokale Konten (siehe README)
   backups/simplenas-backup-<ver>-<ts>.tar.gz   Sicherungen (Aufbewahrung: 5)
   update/                                heruntergeladene Release-Archive, status.json
-/usr/lib/simplenas/plugins/<id>/         installiertes Plugin-Paket (plugin.json, bin/, ui/)
 /run/simplenas/core.sock                 Kern-API für Plugins (0600)
 /run/simplenas/plugins/<id>.sock         Protokoll-Socket eines Plugins (0600, Verzeichnis 0700)
 /var/log/simplenas-install.log           Protokoll von install.sh, auch für Updates
@@ -153,7 +156,7 @@ Plugin-Optionen (Abschnitt 7.9).
 
 Alle Wege (CLI, `make deploy`, Oberfläche) laufen über dasselbe Skript.
 `install.sh` erkennt eine bestehende Installation an `/etc/simplenas/config.yaml`
-und `/usr/local/bin/simplenas`. Modi:
+und `/opt/simplenas/bin/simplenas` (bis v0.3.3: `/usr/local/bin/simplenas`). Modi:
 
 | Aufruf | Verhalten |
 |--------|-----------|
@@ -179,8 +182,16 @@ Ablauf von `--update`/`--upgrade`:
    Pfad in `/var/lib/simplenas/update/last-backup`.
 4. Pakete: der normale Paket-Schritt (idempotent, neue Pakete werden in
    `installed-packages` vermerkt).
-5. Binary: `install -m 0755 <neu> /usr/local/bin/simplenas.new`;
+5. Binary: `install -m 0755 <neu> /opt/simplenas/bin/simplenas.new`;
    `mv simplenas simplenas.prev`; `mv simplenas.new simplenas`.
+   Liegt das Binary noch als Datei unter `/usr/local/bin/simplenas` (bis
+   v0.3.3), zieht `adopt_old_layout` vorher Binary, `.prev` und Plugin-Pakete
+   nach `/opt/simplenas` um. `/usr/local/bin/simplenas` und
+   `/usr/lib/simplenas/plugins` bleiben dabei als Links bestehen, damit auch
+   eine ältere Version nach einem Rollback ihre Plugins findet. `--repair`
+   und `--rollback` ziehen ebenso um. Plugin-Pakete unter dem alten Pfad
+   ziehen auch dann um, wenn das Binary schon am neuen Ort liegt (dieses
+   Skript mit einem Binary bis v0.3.3). Test: `scripts/test-layout.sh`.
 6. Host-Konfiguration: dieselben idempotenten Schritte wie bei der
    Installation (slapd-Schema, sssd.conf, sudoers, Samba/NFS/Avahi,
    Docker-Gruppe, Unit-Datei, Firewall). Keine Übernahme lokaler Konten
@@ -387,7 +398,7 @@ neu schreiben, `systemctl start simplenas`, Status `rolled_back`.
 ### 7.1 Modell
 
 Ein Plugin ist ein Paket aus Manifest (`plugin.json`), ausführbarer Datei
-und optionaler Oberfläche, installiert unter `/usr/lib/simplenas/plugins/<id>/`.
+und optionaler Oberfläche, installiert unter `/opt/simplenas/plugins/<id>/`.
 Der Kern startet das Programm als **Kindprozess (root)**, übergibt
 Umgebungsvariablen (7.5) und erwartet, dass es auf dem angegebenen
 Unix-Socket das **Plugin-Protokoll v1** anbietet. Der Kern

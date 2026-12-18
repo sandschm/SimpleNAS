@@ -11,11 +11,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF_DIR=/etc/simplenas
 CONF="$CONF_DIR/config.yaml"
 SECRET="$CONF_DIR/ldap.secret"
-BIN=/usr/local/bin/simplenas
 STATE_DIR=/var/lib/simplenas
 LOG=/var/log/simplenas-install.log
-SHARE_DIR=/usr/local/share/simplenas
 UPDATE_DIR="$STATE_DIR/update"
+# Everything SimpleNAS installs as a program lives below PREFIX: bin/, plugins/
+# and copies of these scripts. internal/update/status.go, internal/plugins/paths.go,
+# internal/shares/model.go, scripts/simplenas.service and uninstall.sh use the same paths.
+PREFIX=/opt/simplenas
+BIN="$PREFIX/bin/simplenas"
+PLUGIN_DIR="$PREFIX/plugins"
+SHARE_DIR="$PREFIX"
+BIN_LINK=/usr/local/bin/simplenas      # link to BIN, keeps "sudo simplenas" working
+# Up to v0.3.3 the binary itself was at BIN_LINK; adopt_old_layout moves it.
+OLD_PLUGIN_DIR=/usr/lib/simplenas/plugins
+OLD_SHARE_DIR=/usr/local/share/simplenas
 
 # ----------------------------------------------------------------- options
 DOMAIN=""
@@ -43,7 +52,8 @@ OLD_VERSION=""       # version installed before this run
 NEW_VERSION=""       # version this run installs
 NEW_BIN=""           # binary to install (empty: build from source)
 BACKUP_FILE=""       # backup created in update mode
-BINARY_SWAPPED=0     # 1 once /usr/local/bin/simplenas was replaced (die rolls back)
+CUR_BIN="$BIN"       # the installed binary; BIN_LINK on a host that still has the old layout
+BINARY_SWAPPED=0     # 1 once $BIN was replaced (die rolls back)
 IN_ROLLBACK=0
 STATUS_STARTED=""
 
@@ -251,6 +261,66 @@ build_from_source() {
   install -d "$(dirname "$out")"
   (cd "$SCRIPT_DIR" && CGO_ENABLED=0 GOFLAGS=-mod=mod "$GO" build -trimpath -ldflags "-s -w -X main.Version=$VERSION" -o "$out" ./cmd/simplenas) >>"$LOG" 2>&1 || die "go build failed (see $LOG)"
 }
+# BEGIN layout (scripts/test-layout.sh runs this block against a temporary root)
+# has_old_layout: the binary is a real file at BIN_LINK (installed by v0.3.3 or
+# older, or by running such an installer again later).
+has_old_layout() { [[ -f "$BIN_LINK" && ! -L "$BIN_LINK" ]]; }
+# has_old_plugins: packages are still in the old place. That also happens
+# without the old layout: this script with a binary of v0.3.3 or older.
+has_old_plugins() { [[ -d "$OLD_PLUGIN_DIR" && ! "$OLD_PLUGIN_DIR" -ef "$PLUGIN_DIR" ]]; }
+# link_binary: BIN_LINK -> BIN, replaced atomically.
+link_binary() {
+  mkdir -p "$(dirname "$BIN_LINK")" && rm -f "$BIN_LINK.lnk" \
+    && ln -s "$BIN" "$BIN_LINK.lnk" && mv -f "$BIN_LINK.lnk" "$BIN_LINK"
+}
+# adopt_old_layout: move the program files of v0.3.3 and older below PREFIX.
+# The old paths of the binary and the plugin packages stay as links: the
+# running daemon needs them until it is restarted, and a version that only
+# knows the old paths needs them after a rollback. Copies first and turns
+# BIN_LINK into a link last, so that an interrupted run starts over.
+# Called as "adopt_old_layout || die", hence the explicit error handling.
+adopt_old_layout() {
+  has_old_layout || has_old_plugins || return 0
+  local s old_binary=0
+  install -d -m 0755 "$PREFIX" "$PREFIX/bin" || return 1
+  if has_old_layout; then
+    old_binary=1
+    # .prev before the binary: after a downgrade it is the link to $BIN.
+    for s in .failed .prev ""; do
+      if [[ -f "$BIN_LINK$s" ]]; then
+        install -m 0755 "$BIN_LINK$s" "$BIN$s.new" && mv -f "$BIN$s.new" "$BIN$s" || return 1
+      else
+        rm -f "$BIN$s"
+      fi
+    done
+  fi
+  if has_old_plugins; then
+    rm -rf "$PLUGIN_DIR.new" "$OLD_PLUGIN_DIR.moved" || return 1
+    install -d -m 0755 "$PLUGIN_DIR.new" && cp -a "$OLD_PLUGIN_DIR/." "$PLUGIN_DIR.new/" || return 1
+    # Packages below PREFIX are leftovers when the old binary is the one in
+    # use. Otherwise they are the newer ones and win.
+    if [[ $old_binary -eq 0 ]]; then
+      for s in "$PLUGIN_DIR"/*; do
+        [[ -e "$s" ]] || continue
+        rm -rf "$PLUGIN_DIR.new/${s##*/}" && cp -a "$s" "$PLUGIN_DIR.new/" || return 1
+      done
+    fi
+    rm -rf "$PLUGIN_DIR" && mv "$PLUGIN_DIR.new" "$PLUGIN_DIR" || return 1
+    mv "$OLD_PLUGIN_DIR" "$OLD_PLUGIN_DIR.moved" || return 1
+  fi
+  install -d -m 0755 "$PLUGIN_DIR" || return 1
+  if [[ ! -e "$OLD_PLUGIN_DIR" ]]; then
+    rm -f "$OLD_PLUGIN_DIR"
+    mkdir -p "$(dirname "$OLD_PLUGIN_DIR")" && ln -s "$PLUGIN_DIR" "$OLD_PLUGIN_DIR" || return 1
+  fi
+  link_binary || return 1
+  rm -rf "$OLD_PLUGIN_DIR.moved" "$OLD_SHARE_DIR" || true
+  rm -f "$BIN_LINK.prev" "$BIN_LINK.failed" "$BIN_LINK.new" || true
+  # A rollback from the web UI prefers this copy of install.sh; an old one
+  # would look for the previous binary in the old place.
+  [[ "$SCRIPT_DIR" == "$UPDATE_DIR/current" ]] || rm -rf "$UPDATE_DIR/current" || true
+}
+# END layout
 # install_script_copies: keep install.sh, uninstall.sh and the unit file in
 # SHARE_DIR so that the web UI can roll back and uninstall without the archive.
 install_script_copies() {
@@ -367,9 +437,15 @@ if [[ -f "$CONF" ]]; then
   [[ -n "$existing_nb" ]] && NETBIOS="$existing_nb"
 fi
 
+# The installer would mix its files with the sources, and uninstall.sh delete them.
+if [[ -e "$PREFIX/go.mod" || -e "$PREFIX/.git" ]]; then
+  die "$PREFIX is the installation directory but holds a source checkout; move the checkout (for example to ~/simplenas) and run install.sh from there"
+fi
+
 # ----------------------------------------------------------------- mode
+if has_old_layout; then CUR_BIN="$BIN_LINK"; fi
 if [[ -z "$MODE" ]]; then
-  if [[ -f "$CONF" && -x "$BIN" ]]; then
+  if [[ -f "$CONF" && -x "$CUR_BIN" ]]; then
     MODE=update
     echo "${c_bold}existing installation detected: running in update mode (install.sh --update)${c_off}"
   else
@@ -377,9 +453,9 @@ if [[ -z "$MODE" ]]; then
   fi
 fi
 if [[ $MODE != fresh ]]; then
-  [[ -f "$CONF" && -x "$BIN" ]] || die "no existing installation found ($CONF and $BIN are needed for --$MODE)"
+  [[ -f "$CONF" && -x "$CUR_BIN" ]] || die "no existing installation found ($CONF and $BIN are needed for --$MODE)"
   [[ -s "$SECRET" ]] || die "$SECRET is missing; refusing to regenerate the LDAP admin secret in $MODE mode"
-  OLD_VERSION="$(binary_version "$BIN")"; [[ -n "$OLD_VERSION" ]] || OLD_VERSION=unknown
+  OLD_VERSION="$(binary_version "$CUR_BIN")"; [[ -n "$OLD_VERSION" ]] || OLD_VERSION=unknown
   # Domain, NetBIOS and ports come from config.yaml; nothing is asked.
   p="$(conf_port https)"; [[ -n "$p" ]] && HTTPS_PORT="$p"
   p="$(conf_port http)"; [[ -n "$p" ]] && HTTP_PORT="$p"
@@ -389,11 +465,11 @@ fi
 
 # ----------------------------------------------------------------- rollback (standalone)
 if [[ $MODE == rollback ]]; then
-  [[ -x "$BIN.prev" ]] || die "$BIN.prev does not exist; nothing to roll back to"
-  NEW_VERSION="$(binary_version "$BIN.prev")"; [[ -n "$NEW_VERSION" ]] || NEW_VERSION=unknown
+  [[ -x "$CUR_BIN.prev" ]] || die "$CUR_BIN.prev does not exist; nothing to roll back to"
+  NEW_VERSION="$(binary_version "$CUR_BIN.prev")"; [[ -n "$NEW_VERSION" ]] || NEW_VERSION=unknown
   echo "${c_bold}SimpleNAS installer - rollback${c_off}"
-  info "Installed:   $OLD_VERSION ($BIN)"
-  info "Restoring:   $NEW_VERSION ($BIN.prev)"
+  info "Installed:   $OLD_VERSION ($CUR_BIN)"
+  info "Restoring:   $NEW_VERSION ($CUR_BIN.prev)"
   [[ -f "$UPDATE_DIR/last-backup" ]] && info "Backup:      $(head -n1 "$UPDATE_DIR/last-backup")"
   info "Log:         $LOG"
   if [[ $ASSUME_YES -ne 1 ]]; then
@@ -402,6 +478,7 @@ if [[ $MODE == rollback ]]; then
     [[ -z "$ans" || "$ans" =~ ^[Yy] ]] || exit 1
   fi
   IN_ROLLBACK=1
+  adopt_old_layout || die "moving the program files to $PREFIX failed"
   do_rollback
   write_status rolled_back "Rolled back from $OLD_VERSION to $NEW_VERSION" true
   echo
@@ -433,7 +510,7 @@ if [[ $MODE == fresh ]]; then
   info "Web ports:   http $HTTP_PORT / https $HTTPS_PORT"
   info "ZFS tools:   $([[ $WITH_ZFS == 1 ]] && echo yes || echo no)   Docker: $([[ $NO_DOCKER == 1 ]] && echo no || echo yes)"
 else
-  info "Installed:   $OLD_VERSION ($BIN)"
+  info "Installed:   $OLD_VERSION ($CUR_BIN)"
   if [[ $MODE == repair ]]; then
     info "Binary:      unchanged"
   elif [[ -n "$NEW_BIN" ]]; then
@@ -501,7 +578,7 @@ if [[ $MODE == update || $MODE == upgrade ]]; then
   rm -f "$UPDATE_DIR/last-backup"
   # The installed (old) binary writes the backup so that it matches its own
   # state format. Versions before 0.3 have no backup command: warn and go on.
-  if BACKUP_FILE="$("$BIN" -config "$CONF" backup create --reason "$MODE" 2>>"$LOG" | tail -n1)" && [[ -n "$BACKUP_FILE" && -f "$BACKUP_FILE" ]]; then
+  if BACKUP_FILE="$("$CUR_BIN" -config "$CONF" backup create --reason "$MODE" 2>>"$LOG" | tail -n1)" && [[ -n "$BACKUP_FILE" && -f "$BACKUP_FILE" ]]; then
     printf '%s\n' "$BACKUP_FILE" >"$UPDATE_DIR/last-backup"
     info "backup written to $BACKUP_FILE"
   else
@@ -619,6 +696,12 @@ info "packages installed$([[ ${#NEW_PKGS[@]} -gt 0 ]] && echo " (${#NEW_PKGS[@]}
 # ----------------------------------------------------------------- binary
 step "Installing the SimpleNAS binary"
 write_status binary "Installing the binary $NEW_VERSION"
+if [[ $MODE != fresh ]] && { has_old_layout || has_old_plugins; }; then
+  adopt_old_layout || die "moving the program files to $PREFIX failed (disk full?)"
+  info "moved the program files to $PREFIX (binary, plugins, scripts); $BIN_LINK and $OLD_PLUGIN_DIR are links now"
+fi
+CUR_BIN="$BIN"
+install -d -m 0755 "$PREFIX" "$PREFIX/bin" "$PLUGIN_DIR"
 case "$MODE" in
   repair)
     info "binary unchanged ($OLD_VERSION)"
@@ -643,6 +726,7 @@ case "$MODE" in
     info "installed $NEW_VERSION (previous $OLD_VERSION kept as $BIN.prev)"
     ;;
 esac
+link_binary || die "could not create the link $BIN_LINK"
 install_script_copies
 info "install.sh and uninstall.sh copied to $SHARE_DIR"
 

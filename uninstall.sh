@@ -22,7 +22,13 @@ while [[ $# -gt 0 ]]; do
 done
 [[ $EUID -eq 0 ]] || { echo "run as root" >&2; exit 1; }
 [[ $DELETE_HOMES -eq 1 && $PURGE -ne 1 ]] && { echo "--delete-homes requires --purge" >&2; exit 1; }
-CONF_DIR=/etc/simplenas; STATE_DIR=/var/lib/simplenas; BIN=/usr/local/bin/simplenas
+CONF_DIR=/etc/simplenas; STATE_DIR=/var/lib/simplenas
+# Same paths as in install.sh. Up to v0.3.3 the binary itself was at BIN_LINK.
+PREFIX=/opt/simplenas; BIN="$PREFIX/bin/simplenas"; BIN_LINK=/usr/local/bin/simplenas
+if [[ -f "$BIN_LINK" && ! -L "$BIN_LINK" ]]; then BIN="$BIN_LINK"; fi
+# install.sh never installs into a source checkout; do not delete one either.
+PREFIX_IS_OURS=1
+if [[ -e "$PREFIX/go.mod" || -e "$PREFIX/.git" ]]; then PREFIX_IS_OURS=0; fi
 CONF="$CONF_DIR/config.yaml"
 step() { echo; echo "==> $*"; }
 unit_exists() { systemctl list-unit-files --no-legend "$1" 2>/dev/null | grep -q .; }
@@ -82,6 +88,7 @@ for unit in /etc/systemd/system/*.service /etc/systemd/system/*.timer /etc/syste
   echo "    removed plugin unit $name"
 done
 rm -rf /usr/lib/simplenas /run/simplenas
+[[ $PREFIX_IS_OURS -eq 0 ]] || rm -rf "$PREFIX/plugins"
 if [[ $PURGE -eq 1 ]]; then
   rm -rf "$CONF_DIR/plugins" "$STATE_DIR/plugins"
   echo "    removed plugin packages, sockets, secrets and data"
@@ -95,9 +102,15 @@ step "Stopping SimpleNAS"
 systemctl stop simplenas-update.service 2>/dev/null || true
 systemctl reset-failed simplenas-update.service 2>/dev/null || true
 systemctl disable --now simplenas 2>/dev/null || true
-rm -f /etc/systemd/system/simplenas.service "$BIN" "$BIN.prev" "$BIN.failed"
-# install.sh keeps copies of itself for the web UI's rollback/uninstall buttons.
+rm -f /etc/systemd/system/simplenas.service "$BIN_LINK" "$BIN_LINK.prev" "$BIN_LINK.failed"
 rm -rf /usr/local/share/simplenas
+if [[ $PREFIX_IS_OURS -eq 1 ]]; then
+  rm -f "$PREFIX/bin/simplenas" "$PREFIX/bin/simplenas.prev" "$PREFIX/bin/simplenas.failed" "$PREFIX/bin/simplenas.new"
+  # install.sh keeps copies of the scripts for the web UI's rollback/uninstall buttons.
+  rm -f "$PREFIX/install.sh" "$PREFIX/uninstall.sh" "$PREFIX/simplenas.service"
+  rmdir "$PREFIX/bin" 2>/dev/null || true
+  rmdir "$PREFIX" 2>/dev/null || { [[ ! -d "$PREFIX" ]] || echo "    $PREFIX kept: it holds files SimpleNAS did not install"; }
+fi
 
 # Accounts install.sh took over into the directory come back as local accounts,
 # with the passwd/shadow lines (and so the passwords) from before the installation.

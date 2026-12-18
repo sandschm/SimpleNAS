@@ -169,7 +169,7 @@ function startTask(pluginId, { fail = '', version = '0.1.0', name = pluginId } =
     const t = tasks[id]
     if (fail && phases[i] === fail) { t.phase = 'failed'; t.ok = false; t.message = 'Prüfsumme stimmt nicht (erwartet 3b1f…, erhalten 9c2a…)'; return }
     t.phase = phases[i]
-    t.message = { verifying: 'SHA-256 wird geprüft', extracting: 'Entpacke nach /usr/lib/simplenas/plugins/' + pluginId + '.new', installing: 'Manifest geprüft, Anforderungen ok', done: 'Installiert' }[t.phase] || ''
+    t.message = { verifying: 'SHA-256 wird geprüft', extracting: 'Entpacke nach /opt/simplenas/plugins/' + pluginId + '.new', installing: 'Manifest geprüft, Anforderungen ok', done: 'Installiert' }[t.phase] || ''
     if (t.phase === 'done') {
       t.ok = true
       const existing = findPlugin(pluginId)

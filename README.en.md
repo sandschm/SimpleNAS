@@ -104,7 +104,7 @@ Without options the script first restores the moved local accounts, then ends al
 
 ## Plugins
 
-Plugins are separate programs that the service starts and supervises and talks to through a versioned HTTP/JSON protocol over Unix sockets. They live in `/usr/lib/simplenas/plugins/<id>/`, bring a manifest (`plugin.json`) with settings, share options, job kinds and a navigation entry, and get an API from the core for shares, mounts, packages, systemd units and schedules. Install them in the UI under **Plugins** (upload an archive or pick one from the catalog `update.plugin_catalog`) or with the CLI:
+Plugins are separate programs that the service starts and supervises and talks to through a versioned HTTP/JSON protocol over Unix sockets. They live in `/opt/simplenas/plugins/<id>/`, bring a manifest (`plugin.json`) with settings, share options, job kinds and a navigation entry, and get an API from the core for shares, mounts, packages, systemd units and schedules. Install them in the UI under **Plugins** (upload an archive or pick one from the catalog `update.plugin_catalog`) or with the CLI:
 
 ```bash
 sudo simplenas plugin install simplenas-plugin-example_0.1.0_linux-arm64.tar.gz --sha256 <hex>
@@ -141,7 +141,7 @@ The detailed description (components, file layout, plugin protocol, update/upgra
    │        │         │          │        │   │ unix:/run/simplenas/*.sock
  slapd   smbd/nmbd  nfs-server  systemd  dockerd │
  (LDAPS)  (ldapsam)  (exports.d) (.mount) (socket) ▼
-   ▲                                   plugin processes (/usr/lib/simplenas/plugins)
+   ▲                                   plugin processes (/opt/simplenas/plugins)
  sssd (NSS/PAM on the Pi and on Linux clients)
 ```
 
@@ -156,7 +156,7 @@ The detailed description (components, file layout, plugin protocol, update/upgra
 - **Versions and migrations**: semver tags in the binary (`simplenas version`), migration ledger `/var/lib/simplenas/schema.json`; non-breaking migrations run automatically at start, breaking ones only with `--upgrade`.
 - **Scheduler**: schedules in `schedules.json`, run history in `runs/`; core jobs `core.update-check`, `core.backup`, `core.prune-backups`, `core.compose-update`, plugin jobs `plugin.<id>.<kind>`.
 
-Important paths: `/etc/simplenas/config.yaml` (configuration), `/etc/simplenas/ldap.secret` (LDAP admin password), `/var/lib/simplenas/` (shares, mounts, plugins, schedules, backups), `/usr/lib/simplenas/plugins/` (plugin packages), `/srv/compose/` (compose projects deployed from the UI, `docker.compose_dir`), `/var/log/simplenas-install.log`, `journalctl -u simplenas`.
+Important paths: `/opt/simplenas/` (program, plugin packages and copies of `install.sh`/`uninstall.sh`; `/usr/local/bin/simplenas` is a link to it, installations up to v0.3.3 move there with the next update), `/etc/simplenas/config.yaml` (configuration), `/etc/simplenas/ldap.secret` (LDAP admin password), `/var/lib/simplenas/` (shares, mounts, plugins, schedules, backups), `/srv/compose/` (compose projects deployed from the UI, `docker.compose_dir`), `/var/log/simplenas-install.log`, `journalctl -u simplenas`.
 
 ## Development
 

@@ -104,7 +104,7 @@ auseinanderläuft.
 
 Regeln, die der Kern prüft (`pluginapi.ParseManifest`):
 
-* `id`: `^[a-z][a-z0-9-]{1,31}$`; bestimmt alle Pfade (`/usr/lib/simplenas/plugins/<id>`,
+* `id`: `^[a-z][a-z0-9-]{1,31}$`; bestimmt alle Pfade (`/opt/simplenas/plugins/<id>`,
   `/var/lib/simplenas/plugins/<id>/data`, `/etc/simplenas/plugins/<id>`,
   `/run/simplenas/plugins/<id>.sock`) und das Wurzelverzeichnis des Pakets.
 * `version`: Semver. `protocol`: aktuell `1`. `exec`: relativer Pfad im Paket.

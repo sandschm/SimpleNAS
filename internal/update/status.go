@@ -20,8 +20,8 @@ const (
 	CurrentDirName = "current"     // <state_dir>/update/current/install.sh (rollback copy)
 	UpdateUnit     = "simplenas-update.service"
 	DefaultLogPath = "/var/log/simplenas-install.log"
-	DefaultBinary  = "/usr/local/bin/simplenas"
-	DefaultShare   = "/usr/local/share/simplenas"
+	DefaultBinary  = "/opt/simplenas/bin/simplenas"
+	DefaultShare   = "/opt/simplenas"
 )
 
 // Phases install.sh and the manager write (docs/architecture.md 5.3).

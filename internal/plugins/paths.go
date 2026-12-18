@@ -1,5 +1,5 @@
 // Package plugins manages external plugin processes: packages under
-// /usr/lib/simplenas/plugins, their lifecycle, the protocol client, the
+// /opt/simplenas/plugins, their lifecycle, the protocol client, the
 // reverse proxy for plugin APIs and UIs, the core API plugins call back
 // into, and the hooks that let plugins extend shares and the scheduler.
 // The contract is docs/architecture.md §7 and pkg/pluginapi.
@@ -9,7 +9,7 @@ import "path/filepath"
 
 // Paths are the directories the manager uses; tests point them at temp dirs.
 type Paths struct {
-	LibDir   string // /usr/lib/simplenas/plugins
+	LibDir   string // /opt/simplenas/plugins
 	StateDir string // /var/lib/simplenas
 	EtcDir   string // /etc/simplenas
 	RunDir   string // /run/simplenas
@@ -17,7 +17,7 @@ type Paths struct {
 
 // DefaultPaths are the production locations.
 func DefaultPaths(stateDir string) Paths {
-	return Paths{LibDir: "/usr/lib/simplenas/plugins", StateDir: stateDir, EtcDir: "/etc/simplenas", RunDir: "/run/simplenas"}
+	return Paths{LibDir: "/opt/simplenas/plugins", StateDir: stateDir, EtcDir: "/etc/simplenas", RunDir: "/run/simplenas"}
 }
 
 // PluginDir is where a plugin package is installed.

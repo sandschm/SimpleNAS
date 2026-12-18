@@ -83,7 +83,8 @@ update:
 
 Alle Wege – `make deploy`, `simplenas update install`, der Knopf in der
 Oberfläche, ein hochgeladenes Archiv – laufen durch dasselbe Skript.
-Liegen `/etc/simplenas/config.yaml` und `/usr/local/bin/simplenas` vor,
+Liegen `/etc/simplenas/config.yaml` und `/opt/simplenas/bin/simplenas` (bis
+v0.3.3: `/usr/local/bin/simplenas`) vor,
 läuft `install.sh` ohne Optionen automatisch im Update-Modus und sagt das.
 
 1. **Versionen**: neues Binary aus `build/simplenas-linux-arm64` (Checkout)
@@ -95,7 +96,9 @@ läuft `install.sh` ohne Optionen automatisch im Update-Modus und sagt das.
    in `/var/lib/simplenas/update/last-backup`. Ein altes Binary ohne
    `backup`-Befehl führt nur zu einer Warnung.
 4. **Pakete** (idempotent).
-5. **Binary**: `simplenas` → `simplenas.prev`, neues Binary aktiv.
+5. **Binary**: Eine Installation bis v0.3.3 zieht zuerst nach
+   `/opt/simplenas` um (architecture.md, Abschnitt 5.2). Dann `simplenas` →
+   `simplenas.prev`, neues Binary aktiv.
 6. **Host-Konfiguration**: dieselben idempotenten Schritte wie bei der
    Installation – ohne Rückfragen, ohne neues `ldap.secret`, ohne
    Notfall-Admin-Passwort, ohne Übernahme lokaler Konten, ohne
@@ -112,14 +115,14 @@ JSON-Statuszeile aus Abschnitt 5.3 der Architektur; die Oberfläche benutzt
 immer `/var/log/simplenas-install.log`.
 
 Auf jedem Lauf legt `install.sh` Kopien von sich, `uninstall.sh` und der
-Unit-Datei unter `/usr/local/share/simplenas/` ab, damit Rollback und
+Unit-Datei unter `/opt/simplenas/` ab, damit Rollback und
 Deinstallation aus der Oberfläche ohne das Archiv funktionieren.
 
 ## 6. Rollback
 
 ```bash
 sudo simplenas update rollback                      # startet install.sh --rollback in simplenas-update.service
-sudo /usr/local/share/simplenas/install.sh --rollback   # dasselbe von Hand
+sudo /opt/simplenas/install.sh --rollback               # dasselbe von Hand
 ```
 
 Rollback stoppt den Dienst, setzt `simplenas.prev` wieder ein (das ersetzte
