@@ -984,7 +984,8 @@ info "smbd/nmbd${WSDD_UNIT:+/${WSDD_UNIT%.service}}, nfs-server, avahi active"
 # ----------------------------------------------------------------- docker
 if [[ $NO_DOCKER -eq 0 ]]; then
   step "Configuring Docker (socket group nas-docker)"
-  docker_cfg_hash() { cat /etc/docker/daemon.json /etc/systemd/system/docker.service.d/simplenas.conf /etc/systemd/system/docker.socket.d/simplenas.conf 2>/dev/null | md5sum; }
+  # On a fresh host none of the files exists; cat's failure must not end the script (pipefail).
+  docker_cfg_hash() { { cat /etc/docker/daemon.json /etc/systemd/system/docker.service.d/simplenas.conf /etc/systemd/system/docker.socket.d/simplenas.conf 2>/dev/null || true; } | md5sum; }
   docker_before="$(docker_cfg_hash)"
   install -d /etc/docker /etc/systemd/system/docker.service.d
   if [[ -f /etc/docker/daemon.json ]] && have jq; then
