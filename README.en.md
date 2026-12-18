@@ -28,7 +28,7 @@ A lightweight NAS for the Raspberry Pi 4/5 with central user management (OpenLDA
 | Hardware | Raspberry Pi 5 (recommended, 8 GB) or Raspberry Pi 4 (2 GB or more; without ZFS) |
 | Operating system | Ubuntu Server 24.04 LTS arm64 (recommended) or newer (tested with 26.10 on a Pi 5), or Raspberry Pi OS Bookworm 64-bit |
 | Network | Ethernet, internet access for installing packages |
-| Development machine (optional) | Go ≥ 1.23 and Node ≥ 18 for building; otherwise `install.sh` builds on the Pi |
+| Development machine (optional) | Go ≥ 1.25 and Node ≥ 22.12 for building; otherwise `install.sh` builds on the Pi |
 
 ZFS: on Ubuntu the kernel module is included and gets installed. On Raspberry Pi OS, ZFS is only built with `--with-zfs` through DKMS (slow) and is hidden in the UI otherwise.
 

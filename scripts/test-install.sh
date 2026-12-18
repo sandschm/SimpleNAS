@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests parts of install.sh without root and without touching the host
-# (Linux and macOS): what happens when the script ends unexpectedly, and the
-# choices on Docker, ZFS, Wi-Fi, Bluetooth and services that later runs remember.
+# (Linux and macOS): what happens when the script ends unexpectedly, the
+# choices on Docker, ZFS, Wi-Fi, Bluetooth and services that later runs
+# remember, and the checks of the Go version and of the binary in build/.
 # Part of `make test`.
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,6 +20,7 @@ block() { # block NAME: the lines of install.sh between the BEGIN and END marker
 }
 block abort >"$TMP/abort.sh" || exit 1
 block choices >"$TMP/choices.sh" || exit 1
+block "build checks" >"$TMP/build.sh" || exit 1
 
 # ------------------------------------------------------------------ aborts
 # The variables install.sh sets before the block, and a rollback that only
@@ -271,5 +273,47 @@ new_host "old, without config.txt" ubuntu
 rm "${BOOT_CONFIGS[0]}"; PACKAGES="docker.io"; echo wpa_supplicant >"$CONF_DIR/disabled-services"
 run_choices repair "docker services wifi-off"
 
-[[ $FAILED -eq 0 ]] && echo "install.sh aborts, choices: ok"
+# ------------------------------------------------------------------ Go version
+# shellcheck source=/dev/null
+. "$TMP/build.sh"
+SCRIPT_DIR="$TMP/src"; mkdir -p "$SCRIPT_DIR"
+have() { [[ -n "$GO_VERSION" ]]; }
+go() { echo "go version $GO_VERSION linux/arm64"; }
+go_case() { # go_case GO.MOD-VERSION INSTALLED yes|no
+  CASE="go $2 for go.mod $1"; GO_VERSION="$2"
+  printf 'module simplenas\n\ngo %s\n' "$1" >"$SCRIPT_DIR/go.mod"
+  local got=no; go_is_enough && got=yes
+  [[ $got == "$3" ]] || fail "enough: $got, want $3"
+}
+go_case 1.25 "" no
+go_case 1.25 go1.22.2 no
+go_case 1.25 go1.24.9 no
+go_case 1.25 go1.25.0 yes
+go_case 1.25 go1.26.1 yes
+go_case 1.25.3 go1.27rc1 yes
+go_case 1.25 "devel go1.28-abcdef0" yes
+go_case 1.25 go2.0 yes
+go_case 1.25 nonsense no
+CASE="go.mod of the repository"
+unset -f go
+SCRIPT_DIR="$REPO"; go() { echo "go version go99.0 linux/arm64"; }
+go_is_enough || fail "its version could not be read"
+
+# ------------------------------------------------------------------ binary in build/
+binary_version() { echo "$BUILT"; }
+git() { [[ -n "$SOURCES" ]] || return 128; echo "$SOURCES"; }
+# shellcheck disable=SC2034
+stale_case() { # stale_case NAME BINARY-PATH BUILT SOURCES WANT
+  CASE="build: $1"; NEW_BIN="$2"; BUILT="$3"; SOURCES="$4"
+  local got; got="$(stale_build)"
+  [[ "$got" == "$5" ]] || fail "stale_build says '$got', want '$5'"
+}
+B="$SCRIPT_DIR/build/simplenas-linux-arm64"
+stale_case "current" "$B" v0.3.3-2-gabc-dirty v0.3.3-2-gabc-dirty ""
+stale_case "left from the last release" "$B" v0.3.3 v0.3.3-2-gabc-dirty v0.3.3-2-gabc-dirty
+stale_case "no git" "$B" v0.3.3 "" ""
+stale_case "release archive" "$SCRIPT_DIR/simplenas" v0.3.3 v0.3.4 ""
+stale_case "built from source" "" "" v0.3.4 ""
+
+[[ $FAILED -eq 0 ]] && echo "install.sh aborts, choices, build checks: ok"
 exit $FAILED

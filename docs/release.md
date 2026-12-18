@@ -13,6 +13,8 @@ git push origin v0.3.0
 ```
 
 `make release` liest die Version mit `git describe --tags --always --dirty`.
+`install.sh` nimmt aus einem Checkout das Binary in `build/` und warnt, wenn
+es nicht zum Quellstand passt; nach Änderungen also erst `make release`.
 Ohne Tag (oder mit lokalen Änderungen) entsteht ein Entwicklungsstand wie
 `v0.2.0-4-gabcdef0-dirty`; der ist für Tests auf dem Pi gut, aber kein
 Release.

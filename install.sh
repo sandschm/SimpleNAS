@@ -291,6 +291,25 @@ find_new_binary() {
   done
   return 0
 }
+# BEGIN build checks (scripts/test-install.sh runs this block)
+# stale_build: in a checkout, the version of the sources when the binary in
+# build/ was made from others; nothing when they match or git cannot tell.
+stale_build() {
+  [[ "$NEW_BIN" == "$SCRIPT_DIR/build/"* ]] || return 0
+  local src
+  src="$(git -C "$SCRIPT_DIR" describe --tags --always --dirty 2>/dev/null)" || return 0
+  [[ -z "$src" || "$src" == "$(binary_version "$NEW_BIN")" ]] || echo "$src"
+}
+# go_is_enough: the installed Go is at least the version go.mod asks for.
+go_is_enough() {
+  have go || return 1
+  local maj min want_maj want_min
+  read -r want_maj want_min <<<"$(sed -nE 's/^go ([0-9]+)\.([0-9]+).*/\1 \2/p' "$SCRIPT_DIR/go.mod")"
+  read -r maj min <<<"$(go version | sed -nE 's/.* go([0-9]+)\.([0-9]+).*/\1 \2/p')"
+  [[ -n "$min" && -n "$want_min" ]] || return 1
+  [[ $maj -gt $want_maj || ( $maj -eq $want_maj && $min -ge $want_min ) ]]
+}
+# END build checks
 # build_from_source OUT: build the frontend (if needed) and the Go binary into OUT.
 build_from_source() {
   local out="$1"
@@ -303,13 +322,8 @@ build_from_source() {
       die "web/dist is missing and npm is not installed. Build on your workstation with 'make release' and copy the repository including build/ (or install nodejs/npm here)."
     fi
   fi
-  local GO=go need_go=1 gover gmaj gmin GOVER goarch VERSION
-  if have go; then
-    gover="$(go version | sed -E 's/.*go([0-9]+)\.([0-9]+).*/\1 \2/')"
-    read -r gmaj gmin <<<"$gover"
-    [[ $gmaj -gt 1 || ( $gmaj -eq 1 && $gmin -ge 23 ) ]] && need_go=0
-  fi
-  if [[ $need_go -eq 1 ]]; then
+  local GO=go GOVER goarch VERSION
+  if ! go_is_enough; then
     GOVER="$(curl -fsSL 'https://go.dev/VERSION?m=text' | sed -n 1p)"
     goarch=arm64; [[ "$ARCH" == x86_64 ]] && goarch=amd64; [[ "$ARCH" == armv7l ]] && goarch=armv6l
     info "installing Go toolchain $GOVER to /usr/local/go"
@@ -673,6 +687,9 @@ else
   info "Web ports:   http $HTTP_PORT / https $HTTPS_PORT"
   [[ -n "$STATUS_FILE" ]] && info "Status file: $STATUS_FILE"
 fi
+STALE=""
+[[ $MODE == repair ]] || STALE="$(stale_build)"
+[[ -z "$STALE" ]] || warn "$NEW_BIN is $(binary_version "$NEW_BIN"), but these sources are $STALE. Run 'make release' first, or pass --build."
 LEFT_OUT="$(left_out)"
 [[ -z "$LEFT_OUT" ]] || info "Left alone:  $LEFT_OUT"
 info "Log:         $LOG"

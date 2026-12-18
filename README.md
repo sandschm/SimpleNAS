@@ -28,7 +28,7 @@ Leichtgewichtiges NAS für den Raspberry Pi 4/5 mit zentraler Benutzerverwaltung
 | Hardware | Raspberry Pi 5 (empfohlen, 8 GB) oder Raspberry Pi 4 (ab 2 GB; ohne ZFS) |
 | Betriebssystem | Ubuntu Server 24.04 LTS arm64 (empfohlen) oder neuer (getestet mit 26.10 auf einem Pi 5), oder Raspberry Pi OS Bookworm 64-bit |
 | Netzwerk | Ethernet, Internetzugang für die Paketinstallation |
-| Entwicklungsrechner (optional) | Go ≥ 1.23 und Node ≥ 18 zum Bauen; sonst baut `install.sh` auf dem Pi |
+| Entwicklungsrechner (optional) | Go ≥ 1.25 und Node ≥ 22.12 zum Bauen; sonst baut `install.sh` auf dem Pi |
 
 ZFS: Unter Ubuntu ist das Kernelmodul enthalten und wird installiert. Unter Raspberry Pi OS wird ZFS nur mit `--with-zfs` per DKMS gebaut (langsam) und ist sonst in der UI ausgeblendet.
 
