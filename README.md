@@ -63,7 +63,7 @@ Wichtige Optionen (`./install.sh --help` zeigt alle):
 | `--no-docker`, `--with-zfs`, `--no-zfs` | Komponenten an/aus |
 | `-y` | ohne Rückfrage |
 
-Am Ende zeigt das Skript URL, Notfall-Admin-Passwort, LDAP-Basis und CA-Pfad. Das Skript ist idempotent; auf einer bestehenden Installation läuft es automatisch im Update-Modus (siehe unten).
+Am Ende zeigt das Skript URL, Notfall-Admin-Passwort, LDAP-Basis und CA-Pfad. Das Skript ist idempotent; auf einer bestehenden Installation läuft es automatisch im Update-Modus (siehe unten). Bricht eine Neuinstallation ab, nennt die Fehlermeldung Schritt und Befehl; nach dem Beheben das Skript erneut starten. War das Programm schon installiert, läuft es dabei im Update-Modus, danach holt `--repair` das Abschalten der Dienste nach.
 
 ### Update und Upgrade
 
@@ -77,7 +77,7 @@ sudo ./install.sh --repair           # Host-Konfiguration neu anwenden, Binary b
 make deploy HOST=pi@nas.local        # vom Entwicklungsrechner: rsync + install.sh (erkennt den Update-Modus)
 ```
 
-Ablauf: Version vergleichen, anstehende Migrationen planen (`simplenas migrate --plan`), Sicherung anlegen (`/var/lib/simplenas/backups/`), Pakete abgleichen, Binary tauschen (`simplenas.prev` bleibt), Host-Konfiguration erneut anwenden, Migrationen ausführen, Dienst neu starten und prüfen; antwortet der Dienst nicht, erfolgt automatisch der Rollback. In der Oberfläche unter *Einstellungen → Update & Backups*: Release prüfen (GitHub-Releases, `update:` in `config.yaml`), *Update installieren* oder *Upgrade installieren*, Archiv hochladen, Rollback, Sicherungen anlegen und herunterladen. Die Oberfläche startet dafür `install.sh` als transiente systemd-Unit und zeigt den Fortschritt aus `/var/lib/simplenas/update/status.json`. Details: [docs/architecture.md](docs/architecture.md) Abschnitt 5 und [docs/release.md](docs/release.md).
+Ablauf: Version vergleichen, anstehende Migrationen planen (`simplenas migrate --plan`), Sicherung anlegen (`/var/lib/simplenas/backups/`), Pakete abgleichen, Binary tauschen (`simplenas.prev` bleibt), Host-Konfiguration erneut anwenden, Migrationen ausführen, Dienst neu starten und prüfen; antwortet der Dienst nicht oder bricht das Skript nach dem Tausch aus einem anderen Grund ab, erfolgt automatisch der Rollback. In der Oberfläche unter *Einstellungen → Update & Backups*: Release prüfen (GitHub-Releases, `update:` in `config.yaml`), *Update installieren* oder *Upgrade installieren*, Archiv hochladen, Rollback, Sicherungen anlegen und herunterladen. Die Oberfläche startet dafür `install.sh` als transiente systemd-Unit und zeigt den Fortschritt aus `/var/lib/simplenas/update/status.json`. Details: [docs/architecture.md](docs/architecture.md) Abschnitt 5 und [docs/release.md](docs/release.md).
 
 ### Erste Schritte
 

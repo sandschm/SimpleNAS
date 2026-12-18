@@ -203,6 +203,17 @@ Ablauf von `--update`/`--upgrade`:
    das Skript automatisch `--rollback` aus und meldet `failed`.
 9. Status `done` mit alter und neuer Version.
 
+**Abbrüche.** Nach `arm_traps` gilt nur ein Ende über `leave` als gewollt.
+Jedes andere (ein Befehl scheitert unter `set -e`, eine Variable fehlt,
+`SIGHUP`/`SIGINT`/`SIGTERM`, das Terminal ist weg) läuft über einen EXIT-Trap
+in `die`: ab dem Binary-Tausch genau ein Rollback, in jedem Fall der Status
+`failed` mit Schritt, Zeile und Befehl. Der Rollback selbst lässt sich nicht
+unterbrechen. Neue Ausstiege im Skript müssen deshalb `leave` oder `die`
+benutzen, nie `exit`. Hat eine Neuinstallation schon ein Notfall-Passwort
+erzeugt, zeigt `die` es an, weil spätere Läufe es nicht mehr ausgeben.
+Nicht abgedeckt sind `SIGKILL` und Stromausfall. Test:
+`scripts/test-install.sh`.
+
 Plugins werden vom Daemon beim Start wieder gestartet; ein Update des
 Kerns ändert nichts an installierten Plugins. Wird der Protokoll-Stand des
 Kerns erhöht, lehnt er inkompatible Plugins beim Handshake mit einer klaren
@@ -219,7 +230,8 @@ Fehlermeldung ab (Status `incompatible`).
 
 `phase` ∈ `downloading | verifying | staging | planning | backup | packages |
 binary | host | migrating | restarting | done | failed | upgrade_required |
-rolled_back`. `ok` ist `true`/`false` nur in Endzuständen. Der Daemon
+rolled_back`. `ok` ist `true`/`false` nur in Endzuständen. Auch ein
+abgebrochener Lauf endet in `failed` (5.2, Abbrüche). Der Daemon
 liest die Datei für `GET /api/v1/system/update`; ein Lauf gilt als aktiv,
 solange die transiente Unit `simplenas-update.service` existiert.
 `GET /api/v1/public/update` liefert `current` und `status` ohne Sitzung:

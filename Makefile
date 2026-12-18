@@ -73,6 +73,7 @@ plugins: plugin-example plugin-cloud-sync plugin-clamav
 test:
 	go test -count=1 ./...
 	bash scripts/test-layout.sh
+	bash scripts/test-install.sh
 	cd web && npm run typecheck
 	@if grep -q '"test":' web/package.json; then cd web && npm test; else echo "web: no test script yet, skipping"; fi
 
@@ -82,7 +83,8 @@ lint:
 	bash -n install.sh
 	bash -n uninstall.sh
 	bash -n scripts/test-layout.sh
-	@if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning install.sh uninstall.sh scripts/test-layout.sh; else echo "shellcheck not installed, skipping"; fi
+	bash -n scripts/test-install.sh
+	@if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning install.sh uninstall.sh scripts/test-layout.sh scripts/test-install.sh; else echo "shellcheck not installed, skipping"; fi
 
 ## Copy the repository to the Pi and run the installer there. On a Pi that
 ## already runs SimpleNAS install.sh switches to update mode by itself;

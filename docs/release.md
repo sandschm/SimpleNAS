@@ -106,7 +106,7 @@ läuft `install.sh` ohne Optionen automatisch im Update-Modus und sagt das.
 7. **Migrationen**: `simplenas migrate [--upgrade]`.
 8. **Neustart** und bis zu 30 s auf `GET /api/v1/public/info` warten.
    Antwortet der Dienst nicht, rollt das Skript selbst zurück und meldet
-   `failed`.
+   `failed`. Dasselbe passiert bei jedem anderen Abbruch ab Schritt 5.
 9. Status `done`.
 
 Mit `--status-file PATH` schreibt das Skript nach jedem Schritt die

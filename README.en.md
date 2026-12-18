@@ -63,7 +63,7 @@ Important options (`./install.sh --help` shows all of them):
 | `--no-docker`, `--with-zfs`, `--no-zfs` | components on/off |
 | `-y` | no questions |
 
-At the end the script shows the URL, the emergency admin password, the LDAP base and the path of the CA. The script is idempotent; on an existing installation it runs in update mode automatically (see below).
+At the end the script shows the URL, the emergency admin password, the LDAP base and the path of the CA. The script is idempotent; on an existing installation it runs in update mode automatically (see below). When a fresh installation stops with an error, the message names the step and the command; fix the cause and start the script again. If the program was already installed by then, it runs in update mode, and `--repair` afterwards catches up on switching services off.
 
 ### Update and upgrade
 
@@ -77,7 +77,7 @@ sudo ./install.sh --repair           # apply the host configuration again, the b
 make deploy HOST=pi@nas.local        # from the development machine: rsync + install.sh (detects update mode)
 ```
 
-Sequence: compare versions, plan pending migrations (`simplenas migrate --plan`), create a backup (`/var/lib/simplenas/backups/`), reconcile packages, swap the binary (`simplenas.prev` is kept), apply the host configuration again, run the migrations, restart the service and check it; if the service does not answer, the rollback happens automatically. In the UI under *Settings → Update & backups*: check for a release (GitHub releases, `update:` in `config.yaml`), *Install update* or *Install upgrade*, upload an archive, roll back, create and download backups. The UI runs `install.sh` as a transient systemd unit for this and shows the progress from `/var/lib/simplenas/update/status.json`. Details: [docs/architecture.md](docs/architecture.md) section 5 and [docs/release.md](docs/release.md) (both German).
+Sequence: compare versions, plan pending migrations (`simplenas migrate --plan`), create a backup (`/var/lib/simplenas/backups/`), reconcile packages, swap the binary (`simplenas.prev` is kept), apply the host configuration again, run the migrations, restart the service and check it; if the service does not answer, or the script stops for any other reason after the swap, the rollback happens automatically. In the UI under *Settings → Update & backups*: check for a release (GitHub releases, `update:` in `config.yaml`), *Install update* or *Install upgrade*, upload an archive, roll back, create and download backups. The UI runs `install.sh` as a transient systemd unit for this and shows the progress from `/var/lib/simplenas/update/status.json`. Details: [docs/architecture.md](docs/architecture.md) section 5 and [docs/release.md](docs/release.md) (both German).
 
 ### First steps
 
