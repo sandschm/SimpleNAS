@@ -117,6 +117,12 @@ type fakeClamd struct {
 	delay    time.Duration
 }
 
+// freshClamVersion is what clamd reports with signatures a few hours old. A
+// fixed date would turn "healthy" into "signatures too old" some days later.
+func freshClamVersion() string {
+	return "ClamAV 1.5.5/27845/" + time.Now().Add(-3*time.Hour).Format("Mon Jan _2 15:04:05 2006")
+}
+
 func startFakeClamd(t *testing.T, socket string) *fakeClamd {
 	t.Helper()
 	_ = os.MkdirAll(filepath.Dir(socket), 0o755)
@@ -124,7 +130,7 @@ func startFakeClamd(t *testing.T, socket string) *fakeClamd {
 	if err != nil {
 		t.Fatalf("listen %s: %v", socket, err)
 	}
-	c := &fakeClamd{ln: ln, infected: map[string]string{}, errors: map[string]string{}, version: "ClamAV 1.5.5/27845/Mon Dec 14 09:26:02 2026"}
+	c := &fakeClamd{ln: ln, infected: map[string]string{}, errors: map[string]string{}, version: freshClamVersion()}
 	t.Cleanup(func() { ln.Close() })
 	go func() {
 		for {
@@ -323,7 +329,7 @@ func newTestPlugin(t *testing.T, withClamd bool) *testEnv {
 	_ = os.MkdirAll(filepath.Join(share, "docs"), 0o755)
 	_ = os.WriteFile(filepath.Join(share, "docs", "clean.txt"), []byte("ok"), 0o644)
 	host := &fakeHost{shares: []pluginapi.ShareInfo{{ID: "sh1", Name: "Share", Path: share, Enabled: true, SMB: true}}}
-	runner := &fakeRunner{dbDir: paths.DBDir, host: host, smbd: "Version 4.19.5-Ubuntu", clamd: "ClamAV 1.5.5/27845/Mon Dec 14 09:26:02 2026", onaccPID: 4242}
+	runner := &fakeRunner{dbDir: paths.DBDir, host: host, smbd: "Version 4.19.5-Ubuntu", clamd: freshClamVersion(), onaccPID: 4242}
 	env := pluginsdk.Env{PluginID: pluginID, DataDir: filepath.Join(dir, "data"), Protocol: 1, CoreVersion: "v0.3.0", Locale: "en"}
 	p := newPlugin(env, host, paths, runner.run)
 	p.clamdWait = 300 * time.Millisecond

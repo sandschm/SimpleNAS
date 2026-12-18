@@ -71,7 +71,7 @@ plugins: plugin-example plugin-cloud-sync plugin-clamav
 ## Go unit tests, frontend type check and (once web/package.json has a "test"
 ## script) the frontend unit tests.
 test:
-	go test ./...
+	go test -count=1 ./...
 	cd web && npm run typecheck
 	@if grep -q '"test":' web/package.json; then cd web && npm test; else echo "web: no test script yet, skipping"; fi
 
