@@ -197,3 +197,14 @@ Binary, Plugin-Pakete und Skriptkopien liegen jetzt unter `/opt/simplenas`; `/us
 - **Abgebrochene Neuinstallation**: Das erzeugte Notfall-Passwort erscheint auf dem Terminal (nicht im Log), die Anmeldung damit klappt nach dem zweiten Lauf.
 - Nicht geprüft: ZFS auf einem echten Ubuntu (die Entscheidung nur in `scripts/test-install.sh`).
 - Nicht geprüft: Stromausfall und `SIGKILL` während eines Updates. Dann bleibt der Status auf der letzten Phase stehen.
+
+## Release v0.3.4 (2026-12-18)
+
+Annotierter Tag `v0.3.4` auf `e589214` (Installation nach `/opt/simplenas`, Neuinstallation mit Docker bricht nicht mehr ab, Rollback bei jedem unerwarteten Abbruch, gemerkte Entscheidungen des Installers). Vor dem Tag `make test` ohne Go-Testcache und `make lint` auf genau diesem Stand. `make plugins` und `make release` liefern `simplenas_v0.3.4_linux-arm64.tar.gz`, die unveränderten Plugin-Pakete ClamAV 0.2.0, Cloud-Sync 0.1.1 und Beispiel 0.1.0 sowie `SHA256SUMS` über genau diese vier Dateien.
+
+Getestet in systemd-Containern (Debian 13 arm64, Podman) mit dem Release-Archiv:
+
+- Neuinstallation mit Docker, danach Cloud-Sync- und Beispiel-Paket mit Prüfsumme installiert und aktiviert: alles läuft aus `/opt/simplenas`, keine fehlgeschlagene Unit.
+- Update von `v0.3.3` (ohne Docker, Beispiel-Plugin aktiv) ohne `--force` in 14 s: umgezogen, Docker bleibt weg, Plugin läuft. `--rollback` bringt v0.3.3 samt Plugin zurück.
+- Auf einem Pi 5 (Ubuntu 26.04.1) läuft derselbe Programmcode seit dem 18.12. als Entwicklungsstand `v0.3.3-2-g6b066b3-dirty`, mit ClamAV, Cloud-Sync und Docker. Das Release-Archiv selbst ist auf keinem Pi installiert.
+- Nicht geprüft: Neustart und Kaltstart mit diesem Stand, ZFS unter Ubuntu, ein GitHub-Release mit Assets (es gibt nur den Tag).
