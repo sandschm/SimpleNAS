@@ -25,6 +25,8 @@ BIN_LINK=/usr/local/bin/simplenas      # link to BIN, keeps "sudo simplenas" wor
 # Up to v0.3.3 the binary itself was at BIN_LINK; adopt_old_layout moves it.
 OLD_PLUGIN_DIR=/usr/lib/simplenas/plugins
 OLD_SHARE_DIR=/usr/local/share/simplenas
+OPTIONS_FILE="$CONF_DIR/install-options"   # what this host was set up with (make_choices)
+BOOT_CONFIGS=(/boot/firmware/config.txt /boot/config.txt)
 
 # ----------------------------------------------------------------- options
 DOMAIN=""
@@ -34,14 +36,15 @@ ADMIN_PASSWORD=""
 HOME_BASE="/srv/homes"
 HTTP_PORT=80
 HTTPS_PORT=443
-KEEP_WIFI=0
-KEEP_BT=0
-NO_DOCKER=0
-WITH_ZFS=auto
+# yes | no from the command line; empty: as this host was set up (make_choices)
+DOCKER_OPT=""
+ZFS_OPT=""
+SERVICES_OFF_OPT=""
+WIFI_OFF_OPT=""
+BLUETOOTH_OFF_OPT=""
 FORCE_BUILD=0
 ASSUME_YES=0
 KEEP_LOCAL_USERS=0
-DISABLE_SERVICES=1
 MODE=""              # fresh | update | upgrade | rollback | repair (auto-detected when empty)
 FORCE=0
 STATUS_FILE=""
@@ -52,6 +55,13 @@ OLD_VERSION=""       # version installed before this run
 NEW_VERSION=""       # version this run installs
 NEW_BIN=""           # binary to install (empty: build from source)
 BACKUP_FILE=""       # backup created in update mode
+# Set by make_choices from the options above, the record and the host:
+NO_DOCKER=0
+WITH_ZFS=0
+DISABLE_SERVICES=1
+KEEP_WIFI=0
+KEEP_BT=0
+WIFI_IN_USE=0        # 1: Wi-Fi stays on only because this run needs it; nobody decided that, so it is not recorded
 CUR_BIN="$BIN"       # the installed binary; BIN_LINK on a host that still has the old layout
 BINARY_SWAPPED=0     # 1 once $BIN was replaced (die rolls back)
 IN_ROLLBACK=0
@@ -81,12 +91,16 @@ Fresh installation (no /etc/simplenas/config.yaml yet):
   --keep-local-users     leave the local login accounts alone (default: take them over into the directory,
                          keeping uid, home, shell and password; uninstall.sh restores them)
   --build                build the binary on this machine even if a prebuilt one exists
+  Later runs remember the choices on Docker, ZFS, Wi-Fi, Bluetooth and the services.
 
 Existing installation (config.yaml and the binary exist: the default is --update):
   --update               replace the binary, back up, re-apply the host configuration, run migrations
   --upgrade              like --update but also applies breaking migrations (asks for UPGRADE without -y)
   --rollback             restore the previous binary and the backup of the last update
   --repair               re-apply the host configuration; the binary stays
+  --with-docker, --with-zfs, --disable-services
+                         with --repair: catch up on what was left out at the installation; the last one
+                         includes Wi-Fi and Bluetooth unless --keep-wifi or --keep-bluetooth is given
   --force                update even when the new version is the same or older
   --status-file PATH     write a JSON status line after every step (used by the web UI)
   --version              print the version of the binary that would be installed and exit
@@ -108,13 +122,15 @@ while [[ $# -gt 0 ]]; do
     --home-base) HOME_BASE="$2"; shift 2;;
     --http-port) HTTP_PORT="$2"; shift 2;;
     --https-port) HTTPS_PORT="$2"; shift 2;;
-    --keep-wifi) KEEP_WIFI=1; shift;;
-    --keep-bluetooth) KEEP_BT=1; shift;;
-    --no-disable-services) DISABLE_SERVICES=0; shift;;
-    --no-docker) NO_DOCKER=1; shift;;
+    --keep-wifi) WIFI_OFF_OPT=no; shift;;
+    --keep-bluetooth) BLUETOOTH_OFF_OPT=no; shift;;
+    --no-disable-services) SERVICES_OFF_OPT=no; shift;;
+    --disable-services) SERVICES_OFF_OPT=yes; shift;;
+    --no-docker) DOCKER_OPT=no; shift;;
+    --with-docker) DOCKER_OPT=yes; shift;;
     --keep-local-users) KEEP_LOCAL_USERS=1; shift;;
-    --with-zfs) WITH_ZFS=1; shift;;
-    --no-zfs) WITH_ZFS=0; shift;;
+    --with-zfs) ZFS_OPT=yes; shift;;
+    --no-zfs) ZFS_OPT=no; shift;;
     --build) FORCE_BUILD=1; shift;;
     --update) set_mode update; shift;;
     --upgrade) set_mode upgrade; shift;;
@@ -365,6 +381,96 @@ adopt_old_layout() {
   [[ "$SCRIPT_DIR" == "$UPDATE_DIR/current" ]] || rm -rf "$UPDATE_DIR/current" || true
 }
 # END layout
+# BEGIN choices (scripts/test-install.sh runs this block)
+# What the installer adds or switches off is decided once per host. A fresh
+# installation records every decision in OPTIONS_FILE as KEY=yes|no, later runs
+# only what their command line changes. Keys: docker, zfs, services-off,
+# wifi-off, bluetooth-off.
+recorded() { # recorded KEY: yes, no or nothing
+  local v
+  v="$(grep -E "^$1=(yes|no)$" "$OPTIONS_FILE" 2>/dev/null | tail -n1)" || true
+  echo "${v#*=}"
+}
+record() { # record KEY VALUE
+  local tmp="$OPTIONS_FILE.tmp"
+  { if [[ -f "$OPTIONS_FILE" ]]; then grep -v "^$1=" "$OPTIONS_FILE" || true
+    else echo "# How install.sh set this host up. Change it with the options of install.sh."; fi
+    echo "$1=$2"; } >"$tmp" && mv -f "$tmp" "$OPTIONS_FILE"
+}
+pkg_present() { [[ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" == installed ]]; }
+# switched_off OVERLAY SERVICE: SimpleNAS switched the radio off, according to
+# config.txt, or to the list of disabled services on hosts without one.
+switched_off() {
+  local c
+  for c in "${BOOT_CONFIGS[@]}"; do
+    if [[ -f "$c" ]]; then grep -q "^dtoverlay=$1" "$c"; return; fi
+  done
+  grep -qx "$2" "$CONF_DIR/disabled-services" 2>/dev/null
+}
+# host_has KEY: how the host looks. That is all there is to go by on
+# installations of v0.3.3 and older, which recorded nothing.
+host_has() {
+  case "$1" in
+    docker) pkg_present docker.io;;
+    zfs) pkg_present zfsutils-linux;;
+    services-off) [[ -f "$CONF_DIR/disabled-services" ]];;
+    wifi-off) switched_off disable-wifi wpa_supplicant;;
+    bluetooth-off) switched_off disable-bt bluetooth;;
+  esac
+}
+# decide KEY OPTION DEFAULT: the command line, else the record, else the host
+# (unless this is a fresh installation), else DEFAULT.
+decide() {
+  local v="$2"
+  [[ -n "$v" ]] || v="$(recorded "$1")"
+  if [[ -z "$v" && $MODE != fresh ]]; then
+    if host_has "$1"; then v=yes; else v=no; fi
+  fi
+  echo "${v:-$3}"
+}
+make_choices() {
+  local zfs_default=no
+  [[ $OS != ubuntu ]] || zfs_default=yes
+  if [[ "$SERVICES_OFF_OPT" == yes ]]; then
+    WIFI_OFF_OPT="${WIFI_OFF_OPT:-yes}"; BLUETOOTH_OFF_OPT="${BLUETOOTH_OFF_OPT:-yes}"
+  fi
+  NO_DOCKER=0; [[ "$(decide docker "$DOCKER_OPT" yes)" == yes ]] || NO_DOCKER=1
+  WITH_ZFS=0; [[ "$(decide zfs "$ZFS_OPT" $zfs_default)" == no ]] || WITH_ZFS=1
+  # Outside Ubuntu ZFS is built on the host, which takes very long: not again with every update.
+  [[ $OS == ubuntu || $MODE == fresh || "$ZFS_OPT" == yes ]] || WITH_ZFS=0
+  DISABLE_SERVICES=1; [[ "$(decide services-off "$SERVICES_OFF_OPT" yes)" == yes ]] || DISABLE_SERVICES=0
+  KEEP_WIFI=0; [[ "$(decide wifi-off "$WIFI_OFF_OPT" yes)" == yes ]] || KEEP_WIFI=1
+  KEEP_BT=0; [[ "$(decide bluetooth-off "$BLUETOOTH_OFF_OPT" yes)" == yes ]] || KEEP_BT=1
+}
+record_choices() {
+  local key opt now
+  while read -r key opt now; do
+    if [[ "$opt" != - ]]; then record "$key" "$opt"
+    elif [[ $MODE == fresh && "$now" != - ]]; then record "$key" "$now"; fi
+  done <<KEYS
+docker ${DOCKER_OPT:--} $([[ $NO_DOCKER -eq 0 ]] && echo yes || echo no)
+zfs ${ZFS_OPT:--} $([[ $WITH_ZFS -eq 1 ]] && echo yes || echo no)
+services-off ${SERVICES_OFF_OPT:--} $([[ $DISABLE_SERVICES -eq 1 ]] && echo yes || echo no)
+wifi-off ${WIFI_OFF_OPT:--} $([[ $WIFI_IN_USE -eq 1 ]] && echo - || { [[ $KEEP_WIFI -eq 0 ]] && echo yes || echo no; })
+bluetooth-off ${BLUETOOTH_OFF_OPT:--} $([[ $KEEP_BT -eq 0 ]] && echo yes || echo no)
+KEYS
+}
+# left_out: what this run does not touch, with the option that changes it.
+left_out() {
+  local left=()
+  [[ $NO_DOCKER -eq 0 ]] || left+=("Docker (--with-docker)")
+  [[ $OS != ubuntu || $WITH_ZFS -eq 1 ]] || left+=("ZFS tools (--with-zfs)")
+  if [[ $MODE == fresh || $MODE == repair ]]; then
+    if [[ $DISABLE_SERVICES -eq 0 ]]; then left+=("system services, Wi-Fi and Bluetooth (--disable-services)")
+    else
+      [[ $KEEP_WIFI -eq 0 ]] || left+=("Wi-Fi")
+      [[ $KEEP_BT -eq 0 ]] || left+=("Bluetooth")
+    fi
+  fi
+  local IFS=';'
+  [[ ${#left[@]} -eq 0 ]] || echo "${left[*]}" | sed 's/;/, /g'
+}
+# END choices
 # install_script_copies: keep install.sh, uninstall.sh and the unit file in
 # SHARE_DIR so that the web UI can roll back and uninstall without the archive.
 install_script_copies() {
@@ -460,7 +566,6 @@ case "$OS_ID" in
   *) [[ "$OS_LIKE" == *debian* ]] && OS=debian || die "unsupported distribution: $PRETTY_NAME";;
 esac
 [[ "$ARCH" == "aarch64" ]] || warn "architecture is $ARCH; SimpleNAS targets arm64 (prebuilt binary will not run, use --build)"
-[[ "$WITH_ZFS" == auto ]] && { [[ $OS == ubuntu ]] && WITH_ZFS=1 || WITH_ZFS=0; }
 HOSTNAME_SHORT="$(hostname -s 2>/dev/null || hostname)"
 [[ -n "$NETBIOS" ]] || NETBIOS="$(echo "$HOSTNAME_SHORT" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9-' '-' | cut -c1-15 | sed 's/-*$//')"
 [[ -n "$NETBIOS" ]] || NETBIOS="SIMPLENAS"
@@ -532,10 +637,11 @@ if [[ $MODE == rollback ]]; then
   leave 0
 fi
 
+make_choices
 # Never cut the connection we are installing over.
 DEFAULT_IF="$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')"
 if [[ -n "$DEFAULT_IF" && -d "/sys/class/net/$DEFAULT_IF/wireless" && $KEEP_WIFI -eq 0 ]]; then
-  KEEP_WIFI=1
+  KEEP_WIFI=1; WIFI_IN_USE=1
   warn "the default route uses Wi-Fi ($DEFAULT_IF); Wi-Fi stays enabled (pass --keep-wifi to silence this)"
 fi
 
@@ -567,6 +673,8 @@ else
   info "Web ports:   http $HTTP_PORT / https $HTTPS_PORT"
   [[ -n "$STATUS_FILE" ]] && info "Status file: $STATUS_FILE"
 fi
+LEFT_OUT="$(left_out)"
+[[ -z "$LEFT_OUT" ]] || info "Left alone:  $LEFT_OUT"
 info "Log:         $LOG"
 if [[ $ASSUME_YES -ne 1 ]]; then
   [[ -t 0 ]] || die "no terminal to ask on; pass -y to run without questions"
@@ -667,6 +775,7 @@ fi
 
 # Secret for the LDAP admin (rootdn). Generated once, reused on re-runs.
 install -d -m 0755 "$CONF_DIR"; chmod 0755 "$CONF_DIR"
+record_choices
 if [[ ! -s "$SECRET" ]]; then
   ( umask 077; printf '%s' "$(rand_alnum 32)" >"$SECRET" )
 fi
@@ -1230,7 +1339,7 @@ if [[ $DISABLE_SERVICES -eq 1 && ( $MODE == fresh || $MODE == repair ) ]]; then
     info "cloud-init disabled for future boots"
   fi
   CFG_TXT=""
-  for c in /boot/firmware/config.txt /boot/config.txt; do [[ -f "$c" ]] && CFG_TXT="$c" && break; done
+  for c in "${BOOT_CONFIGS[@]}"; do [[ -f "$c" ]] && CFG_TXT="$c" && break; done
   if [[ -n "$CFG_TXT" ]]; then
     if [[ $KEEP_WIFI -eq 0 ]] && ! grep -q '^dtoverlay=disable-wifi' "$CFG_TXT"; then
       printf '\n[all]\n# SimpleNAS: Wi-Fi disabled (remove to re-enable)\ndtoverlay=disable-wifi\n' >>"$CFG_TXT"; info "Wi-Fi disabled in $CFG_TXT (effective after reboot)"
@@ -1266,7 +1375,7 @@ mask_netplan_wifi() {
     info "masked $u: Wi-Fi interface $ifn is switched off and would delay every boot by 90 s"
   done
 }
-for c in /boot/firmware/config.txt /boot/config.txt; do
+for c in "${BOOT_CONFIGS[@]}"; do
   if [[ -f "$c" ]] && grep -q '^# SimpleNAS: Wi-Fi disabled' "$c" && grep -q '^dtoverlay=disable-wifi$' "$c"; then
     mask_netplan_wifi
     break

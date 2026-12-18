@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests parts of install.sh without root and without touching the host
-# (Linux and macOS): what happens when the script ends unexpectedly.
+# (Linux and macOS): what happens when the script ends unexpectedly, and the
+# choices on Docker, ZFS, Wi-Fi, Bluetooth and services that later runs remember.
 # Part of `make test`.
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,6 +18,7 @@ block() { # block NAME: the lines of install.sh between the BEGIN and END marker
   printf '%s\n' "$b"
 }
 block abort >"$TMP/abort.sh" || exit 1
+block choices >"$TMP/choices.sh" || exit 1
 
 # ------------------------------------------------------------------ aborts
 # The variables install.sh sets before the block, and a rollback that only
@@ -159,5 +161,115 @@ DIR="$dir" bash "$dir/run.sh" 2>/dev/null | true
 [[ "$(cat "$dir/events")" == $'rollback\nfinished' ]] || fail "rollback incomplete: $(cat "$dir/events")"
 grep -q "$FINAL_FAILED" "$dir/status.json" 2>/dev/null || fail "no final status"
 
-[[ $FAILED -eq 0 ]] && echo "install.sh aborts: ok"
+# ------------------------------------------------------------------ remembered choices
+# shellcheck source=/dev/null
+. "$TMP/choices.sh"
+PACKAGES=""          # installed packages of the pretended host
+dpkg-query() {
+  local p; for p in "$@"; do :; done
+  if [[ " $PACKAGES " == *" $p "* ]]; then printf installed
+  elif [[ " $PACKAGES " == *" $p:removed "* ]]; then printf config-files
+  else return 1; fi
+}
+# new_host NAME OS: a host on which nothing is installed yet.
+# shellcheck disable=SC2034
+new_host() {
+  HOST="$1"; OS="$2"; PACKAGES=""
+  CONF_DIR="$TMP/host"; rm -rf "$CONF_DIR"; mkdir -p "$CONF_DIR"
+  OPTIONS_FILE="$CONF_DIR/install-options"
+  BOOT_CONFIGS=("$CONF_DIR/boot/firmware/config.txt" "$CONF_DIR/boot/config.txt")
+  mkdir -p "$CONF_DIR/boot/firmware"; echo "[all]" >"${BOOT_CONFIGS[0]}"
+}
+# run_choices MODE WANT [OPTION...]: one installer run. WANT lists what it would
+# do, in this order: docker zfs services wifi-off bluetooth-off.
+# shellcheck disable=SC2034
+run_choices() {
+  local want="$2" got="" o
+  MODE="$1"; shift 2
+  CASE="choices: $HOST, $MODE $*"
+  DOCKER_OPT=""; ZFS_OPT=""; SERVICES_OFF_OPT=""; WIFI_OFF_OPT=""; BLUETOOTH_OFF_OPT=""; WIFI_IN_USE=0
+  for o in "$@"; do case "$o" in
+    --no-docker) DOCKER_OPT=no;; --with-docker) DOCKER_OPT=yes;;
+    --no-zfs) ZFS_OPT=no;; --with-zfs) ZFS_OPT=yes;;
+    --no-disable-services) SERVICES_OFF_OPT=no;; --disable-services) SERVICES_OFF_OPT=yes;;
+    --keep-wifi) WIFI_OFF_OPT=no;; --keep-bluetooth) BLUETOOTH_OFF_OPT=no;;
+    over-wifi) WIFI_IN_USE=1;;
+  esac; done
+  make_choices
+  [[ $WIFI_IN_USE -eq 0 ]] || KEEP_WIFI=1
+  record_choices
+  [[ $NO_DOCKER -eq 1 ]] || got="$got docker"
+  [[ $WITH_ZFS -eq 0 ]] || got="$got zfs"
+  if [[ $DISABLE_SERVICES -eq 1 && ( $MODE == fresh || $MODE == repair ) ]]; then
+    got="$got services"
+    [[ $KEEP_WIFI -eq 1 ]] || got="$got wifi-off"
+    [[ $KEEP_BT -eq 1 ]] || got="$got bluetooth-off"
+  fi
+  [[ "${got# }" == "$want" ]] || fail "does '${got# }', want '$want'"
+  # The options of install.sh itself must set the variables used here.
+  for o in "$@"; do [[ "$o" == over-wifi ]] || grep -qE "^    $o\) [A-Z_]+_OPT=(yes|no); shift;;$" "$REPO/install.sh" || fail "install.sh does not know $o"; done
+}
+ALL="docker zfs services wifi-off bluetooth-off"
+
+new_host "Ubuntu, defaults" ubuntu
+run_choices fresh "$ALL"
+run_choices update "docker zfs"
+run_choices repair "$ALL"
+
+new_host "Ubuntu, everything left out" ubuntu
+run_choices fresh "" --no-docker --no-zfs --no-disable-services
+PACKAGES="docker.io zfsutils-linux"     # installed by the user for other purposes
+run_choices update ""
+run_choices upgrade ""
+run_choices repair ""
+run_choices fresh ""                    # reinstallation on the kept configuration
+[[ "$(left_out)" == "Docker (--with-docker), ZFS tools (--with-zfs), system services, Wi-Fi and Bluetooth (--disable-services)" ]] || fail "left_out: $(left_out)"
+run_choices repair "docker" --with-docker
+run_choices update "docker zfs" --with-zfs
+run_choices repair "docker zfs services bluetooth-off" --disable-services --keep-wifi
+run_choices repair "docker zfs services bluetooth-off"
+[[ "$(left_out)" == "Wi-Fi" ]] || fail "left_out: $(left_out)"
+run_choices repair "$ALL" --disable-services
+run_choices repair "$ALL"
+[[ "$(left_out)" == "" ]] || fail "left_out: $(left_out)"
+[[ "$(grep -c = "$OPTIONS_FILE")" -eq 5 && "$(head -n1 "$OPTIONS_FILE")" == "#"* ]] || fail "record: $(cat "$OPTIONS_FILE")"
+[[ ! -e "$OPTIONS_FILE.tmp" ]] || fail "temporary file left"
+
+new_host "radios kept" ubuntu
+run_choices fresh "docker zfs services" --keep-wifi --keep-bluetooth
+run_choices repair "docker zfs services"
+
+new_host "installed over Wi-Fi" ubuntu
+run_choices fresh "docker zfs services bluetooth-off" over-wifi
+run_choices repair "docker zfs services bluetooth-off"   # by cable now; nobody asked to switch Wi-Fi off
+
+new_host "Debian" debian
+run_choices fresh "$(echo "$ALL" | sed 's/ zfs//')"
+run_choices update "docker"
+new_host "Debian with ZFS" debian
+run_choices fresh "$ALL" --with-zfs
+run_choices update "docker"             # no DKMS build with every update
+run_choices repair "$ALL" --with-zfs
+
+# Installations of v0.3.3 and older have no record.
+new_host "old, defaults" ubuntu
+PACKAGES="docker.io zfsutils-linux"; printf 'bluetooth\nwpa_supplicant\n' >"$CONF_DIR/disabled-services"
+printf '# SimpleNAS: Wi-Fi disabled (remove to re-enable)\ndtoverlay=disable-wifi\ndtoverlay=disable-bt\n' >>"${BOOT_CONFIGS[0]}"
+run_choices update "docker zfs"
+[[ ! -e "$OPTIONS_FILE" ]] || fail "guesses must not be recorded"
+run_choices repair "$ALL"
+new_host "old, everything left out" ubuntu
+PACKAGES="docker.io:removed"
+run_choices update ""
+run_choices repair ""
+new_host "old, radios kept" ubuntu
+PACKAGES="docker.io"; echo ModemManager >"$CONF_DIR/disabled-services"
+run_choices repair "docker services"
+run_choices update "docker" --no-docker --with-docker
+run_choices repair "docker services"    # one recorded choice says nothing about the others
+new_host "old, without config.txt" ubuntu
+rm "${BOOT_CONFIGS[0]}"; PACKAGES="docker.io"; echo wpa_supplicant >"$CONF_DIR/disabled-services"
+run_choices repair "docker services wifi-off"
+
+[[ $FAILED -eq 0 ]] && echo "install.sh aborts, choices: ok"
 exit $FAILED

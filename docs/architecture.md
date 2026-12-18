@@ -89,6 +89,7 @@ Plugin-Optionen (Abschnitt 7.9).
 /usr/local/bin/simplenas                 Link auf /opt/simplenas/bin/simplenas
 /etc/simplenas/
   config.yaml                            Daemon-Konfiguration (0600)
+  install-options                        gemerkte Entscheidungen des Installers (Abschnitt 5.2)
   ldap.secret, tls/, credentials/        Geheimnisse (0600)
   installed-packages                     Pakete, die SimpleNAS oder Plugins installiert haben
   plugins/<id>/                          Geheimnisse eines Plugins (vom Plugin verwaltet, 0700)
@@ -166,6 +167,7 @@ und `/opt/simplenas/bin/simplenas` (bis v0.3.3: `/usr/local/bin/simplenas`). Mod
 | `install.sh --upgrade [-y]` | Wie `--update`, erlaubt breaking Migrationen. Ohne `-y` wird `UPGRADE` abgefragt. |
 | `install.sh --rollback` | Stellt `simplenas.prev` und die Sicherung des letzten Updates wieder her. |
 | `install.sh --repair` | Alle Host-Schritte erneut, Binary bleibt. |
+| `--no-docker`/`--with-docker`, `--no-zfs`/`--with-zfs`, `--no-disable-services`/`--disable-services`, `--keep-wifi`, `--keep-bluetooth` | Entscheidungen, die sich der Host merkt (unten). |
 | `--status-file PATH` | Schreibt nach jedem Schritt eine Statuszeile (5.3). Die Oberfläche benutzt `/var/lib/simplenas/update/status.json`. |
 | `--version` | Gibt die Version des mitgelieferten Binaries aus. |
 
@@ -202,6 +204,20 @@ Ablauf von `--update`/`--upgrade`:
    `GET /api/v1/public/info` warten. Antwortet der Dienst nicht, führt
    das Skript automatisch `--rollback` aus und meldet `failed`.
 9. Status `done` mit alter und neuer Version.
+
+**Gemerkte Entscheidungen.** Eine Neuinstallation schreibt
+`/etc/simplenas/install-options` mit `docker`, `zfs`, `services-off`,
+`wifi-off` und `bluetooth-off` als `yes` oder `no`; spätere Läufe ändern nur,
+was auf ihrer Befehlszeile steht. `decide` fragt der Reihe nach:
+Befehlszeile, Datei, Zustand des Hosts, Standard. Der Zustand zählt nur bei
+Installationen bis v0.3.3, die nichts gespeichert haben: fehlt `docker.io`
+oder `zfsutils-linux`, bleibt es weg; gibt es `disabled-services` nicht,
+bleiben die Dienste an; WLAN und Bluetooth richten sich nach den Overlays in
+`config.txt`. Geraten wird bei jedem Lauf neu, gespeichert wird es nicht.
+Läuft die Installation selbst über WLAN, bleibt es an und zählt nicht als
+Entscheidung. Außerhalb von Ubuntu wird ZFS nur auf ausdrücklichen Wunsch
+neu gebaut. Was ein Lauf auslässt, nennt die Zeile „Left alone“. Abschalten
+können nur Neuinstallation und `--repair`.
 
 **Abbrüche.** Nach `arm_traps` gilt nur ein Ende über `leave` als gewollt.
 Jedes andere (ein Befehl scheitert unter `set -e`, eine Variable fehlt,

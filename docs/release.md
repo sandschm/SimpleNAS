@@ -95,7 +95,8 @@ läuft `install.sh` ohne Optionen automatisch im Update-Modus und sagt das.
 3. **Backup** mit dem alten Binary (`backup create --reason update`), Pfad
    in `/var/lib/simplenas/update/last-backup`. Ein altes Binary ohne
    `backup`-Befehl führt nur zu einer Warnung.
-4. **Pakete** (idempotent).
+4. **Pakete** (idempotent). Docker und ZFS nur, wenn der Host
+   damit eingerichtet ist (architecture.md, Abschnitt 5.2).
 5. **Binary**: Eine Installation bis v0.3.3 zieht zuerst nach
    `/opt/simplenas` um (architecture.md, Abschnitt 5.2). Dann `simplenas` →
    `simplenas.prev`, neues Binary aktiv.
