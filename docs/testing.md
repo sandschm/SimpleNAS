@@ -171,3 +171,29 @@ Annotierter Tag `v0.3.3` auf `fd6a022` (kein 90-s-Warten beim Booten auf das abg
 - Danach keine fehlgeschlagene Unit; Kern, slapd, SSSD, Samba, NFS, Avahi, Docker, chrony und `simplenas-clamd` aktiv; ClamAV und Cloud-Sync laufen; `netplan-wpa-wlan0.service` bleibt maskiert; `/var/lib/systemd/timesync/clock` wurde beim Neustart des Dienstes fortgeschrieben; Anmeldung über das Verzeichnis (`getent`) und Samba antworten.
 - Gefunden: Die Update-Prüfung scheitert auf dem Pi mit „github: repository simplenas/simplenas not found“. Die `config.yaml` stammt aus der Installation vor dem Commit „Point update checks and docs at github.com/sandschm/SimpleNAS“ und enthält noch den alten Platzhalter; der Update-Pfad ändert vorhandene Konfigurationswerte nicht. Auf dem Pi von Hand auf `sandschm/SimpleNAS` gesetzt (alte Datei als `config.yaml.bak-20261214`, Rechte unverändert), Dienst neu gestartet: `simplenas update check` meldet Quelle `github sandschm/SimpleNAS`, „latest: none“ (es gibt noch kein GitHub-Release), Exit 0.
 - Nicht geprüft: ein Kaltstart mit dem neuen Stand und ein GitHub-Release mit Assets (es gibt nur den Tag).
+
+## Installationspfad `/opt/simplenas` (2026-12-18)
+
+Binary, Plugin-Pakete und Skriptkopien liegen jetzt unter `/opt/simplenas`; `/usr/local/bin/simplenas` ist ein Link. `scripts/test-layout.sh` (Teil von `make test`) prüft den Umzug gegen ein temporäres Verzeichnis: Normalfall, ohne Plugins, Abbruch mittendrin, Downgrade, verlinktes Plugin-Verzeichnis. Dazu ein Durchlauf in systemd-Containern (Debian 12 arm64, Podman), nicht auf einem Pi:
+
+- **Neuinstallation** mit Docker, Plugin installieren und aktivieren, `--repair` aus `/opt/simplenas`: Dienst und Plugin laufen aus dem neuen Pfad, `sudo simplenas` geht.
+- **Update einer laufenden v0.3.3** mit aktivem Plugin, Archiv-Upload über die API: umgezogen, Plugin läuft. Rollback über die API auf v0.3.3: läuft aus `/opt/simplenas/bin`, findet die Plugins über den Link `/usr/lib/simplenas/plugins` und kann dort Pakete installieren. Danach erneutes Update.
+- **Gescheitertes Update** (Binary, das bei `serve` abbricht): Umzug, Zeitüberschreitung, automatischer Rollback, v0.3.3 samt Plugin läuft wieder.
+- **Downgrade** mit dem `install.sh` von v0.3.3 (`--update --force`) und wieder zurück.
+- **Deinstallation** mit `/opt/simplenas/uninstall.sh --purge` ohne Reste; neuer Uninstaller auf altem Layout; fremde Dateien in `/opt/simplenas` bleiben. Liegt dort ein Quellcode-Checkout, verweigert `install.sh` die Arbeit, und `uninstall.sh` rührt ihn nicht an.
+- **Neues `install.sh` mit altem Binary** (auf einem Pi passiert, weil in `build/` noch das Binary von v0.3.3 lag, im Container nachgestellt): v0.3.3 legt Plugins unter `/usr/lib/simplenas/plugins` ab, obwohl das Programm in `/opt/simplenas` liegt. Das Update nimmt sie mit, Rollback und erneutes Update laufen; `install.sh` warnt vor dem veralteten Binary.
+- Freigaben auf `/opt/simplenas` und darunter sind gesperrt (Dienst und Plugins laufen von dort als root), andere Verzeichnisse unter `/opt` bleiben erlaubt.
+- **Gefunden und behoben**: Die Neuinstallation mit Docker brach seit v0.3.0 im Schritt „Configuring Docker“ ab (mit v0.3.3 nachgestellt), weil `cat` auf die noch fehlenden Docker-Dateien unter `pipefail` das Skript beendete; der Dienst wurde nie eingerichtet. Ein neuer `install.sh`-Lauf bringt so eine halbe Installation zu Ende.
+- **Gefunden**: Endete `install.sh` beim Update durch `set -e` statt über `die`, gab es keinen Rollback, und der Status blieb auf der letzten Phase stehen (die Oberfläche zeigte dauerhaft „läuft“). Ein Update vergaß `--no-docker` und installierte Docker nach. Beides behoben, siehe nächster Abschnitt.
+
+## Abbrüche und gemerkte Entscheidungen in `install.sh` (2026-12-18)
+
+`scripts/test-install.sh` (Teil von `make test`) prüft den Abbruchschutz (bash 3.2 auf macOS, 5.2 auf Debian 12 und 13) und die gemerkten Entscheidungen. Dazu ein Durchlauf in systemd-Containern (Debian 13 arm64, Podman), nicht auf einem Pi:
+
+- **Stiller Abbruch** (Archiv mit einem scheiternden Befehl in der Host-Konfiguration, Upload über die API von v0.3.3 mit aktivem Plugin): Rollback, Status `failed` mit Schritt, Zeile und Befehl, v0.3.3 und Plugin laufen.
+- **`systemctl stop simplenas-update`** mitten im Lauf: dasselbe mit „interrupted by SIGTERM“, fertig nach 1,4 s. Danach ein normales Update ohne Zwischenfall.
+- **Docker**: v0.3.3 mit `--no-docker` bleibt nach dem Update ohne Docker. Neuinstallation mit `--no-docker`, dann Update und `--repair` ohne Option: kein Docker. `--repair --with-docker` installiert es, das nächste Update behält es.
+- **Dienste, WLAN, Bluetooth** (nachgestellte Units und `config.txt`): Neuinstallation mit `--keep-wifi`, danach `--repair` und Update ohne Option: WLAN bleibt an, Bluetooth aus; `--repair --disable-services` schaltet auch WLAN ab. v0.3.3 mit `--no-disable-services`, danach Update und `--repair`: alle Dienste bleiben an.
+- **Abgebrochene Neuinstallation**: Das erzeugte Notfall-Passwort erscheint auf dem Terminal (nicht im Log), die Anmeldung damit klappt nach dem zweiten Lauf.
+- Nicht geprüft: ZFS auf einem echten Ubuntu (die Entscheidung nur in `scripts/test-install.sh`).
+- Nicht geprüft: Stromausfall und `SIGKILL` während eines Updates. Dann bleibt der Status auf der letzten Phase stehen.
