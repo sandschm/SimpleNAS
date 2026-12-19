@@ -1110,6 +1110,9 @@ info "directory, Samba SID and smb.conf prepared"
 step "Configuring SSSD (LDAP users on this host)"
 backup_once /etc/sssd/sssd.conf
 install -d -m 0700 /etc/sssd
+# responder_idle_timeout = 0: socket-activated, sssd_nss would exit after five
+# idle minutes and write its 34 MB of cache files anew at the next lookup, which
+# cron alone causes every hour (about 2 GB a day on the SD card).
 cat >/etc/sssd/sssd.conf <<CONF
 # Managed by SimpleNAS
 [sssd]
@@ -1119,6 +1122,7 @@ domains = simplenas
 [nss]
 filter_users = root
 filter_groups = root
+responder_idle_timeout = 0
 
 [pam]
 offline_credentials_expiration = 7

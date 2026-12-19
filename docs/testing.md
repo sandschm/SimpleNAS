@@ -208,3 +208,12 @@ Getestet in systemd-Containern (Debian 13 arm64, Podman) mit dem Release-Archiv:
 - Update von `v0.3.3` (ohne Docker, Beispiel-Plugin aktiv) ohne `--force` in 14 s: umgezogen, Docker bleibt weg, Plugin läuft. `--rollback` bringt v0.3.3 samt Plugin zurück.
 - Auf einem Pi 5 (Ubuntu 26.04.1) läuft derselbe Programmcode seit dem 18.12. als Entwicklungsstand `v0.3.3-2-g6b066b3-dirty`, mit ClamAV, Cloud-Sync und Docker. Das Release-Archiv selbst ist auf keinem Pi installiert.
 - Nicht geprüft: Neustart und Kaltstart mit diesem Stand, ZFS unter Ubuntu, ein GitHub-Release mit Assets (es gibt nur den Tag).
+
+## SSSD-Cache schont die SD-Karte (2026-12-19)
+
+Auf einem Pi 5 (Ubuntu 26.04.1, SSSD 2.12.0) schrieb ein ungenutztes SimpleNAS mehrmals pro Stunde rund 34 MB auf die SD-Karte, hochgerechnet etwa 2 GB am Tag. Ursache: `sssd_nss` wird über einen Socket gestartet und beendet sich ohne Anfragen nach 5 bis 10 Minuten (`responder_idle_timeout`, Standard 300 s, geprüft alle 300 s). Beim nächsten Zugriff, spätestens durch cron, legt er die Dateien in `/var/lib/sss/mc` neu an. `install.sh` setzt deshalb `responder_idle_timeout = 0` im Abschnitt `[nss]`. Update und `--repair` schreiben `sssd.conf` ebenfalls neu, bestehende Installationen bekommen die Einstellung also mit.
+
+- **Pi 5** mit der Einstellung von Hand: derselbe Prozess läuft nach 32 Minuten noch, davon 21 Minuten ohne Anmeldung, kein Neustart. Vorher endete er nach jeder Leerlaufphase.
+- **systemd-Container** (Debian 13 arm64, SSSD 2.10.1, Podman), je 640 s Leerlauf: mit dem Standardwert ist `sssd_nss` beendet, und der nächste Zugriff legt die Cache-Dateien neu an; mit `0` läuft er weiter, und die Dateien bleiben.
+- Neuinstallation von v0.3.4, Update mit dem neuen `install.sh` und `--repair`: Einstellung gesetzt, LDAP-Gruppen auflösbar, keine fehlgeschlagene Unit.
+- Nicht geändert: das Join-Skript für Linux-Clients (`join-linux.sh`) setzt die Option nicht.
