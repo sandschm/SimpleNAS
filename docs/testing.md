@@ -217,3 +217,12 @@ Auf einem Pi 5 (Ubuntu 26.04.1, SSSD 2.12.0) schrieb ein ungenutztes SimpleNAS m
 - **systemd-Container** (Debian 13 arm64, SSSD 2.10.1, Podman), je 640 s Leerlauf: mit dem Standardwert ist `sssd_nss` beendet, und der nächste Zugriff legt die Cache-Dateien neu an; mit `0` läuft er weiter, und die Dateien bleiben.
 - Neuinstallation von v0.3.4, Update mit dem neuen `install.sh` und `--repair`: Einstellung gesetzt, LDAP-Gruppen auflösbar, keine fehlgeschlagene Unit.
 - Nicht geändert: das Join-Skript für Linux-Clients (`join-linux.sh`) setzt die Option nicht.
+
+## Release v0.3.5 (2026-12-19)
+
+Annotierter Tag `v0.3.5` auf `a8136da` (SSSD läuft durch und schreibt seinen Cache nicht mehr ständig neu; sonst nur Tests geändert, am Programm nichts). `make test` ohne Go-Testcache und `make lint` auf genau diesem Stand. `make plugins` und `make release` liefern `simplenas_v0.3.5_linux-arm64.tar.gz`, die unveränderten Plugin-Pakete ClamAV 0.2.0, Cloud-Sync 0.1.1 und Beispiel 0.1.0 sowie `SHA256SUMS` über genau diese vier Dateien.
+
+- **Wacklige Tests behoben**: Vor dem Tag scheiterte `make test` zweimal an Wettläufen in den Tests selbst (`TestCrashRestartAndGiveUp`, `TestOverlappingTriggerSkipped`); ein Dauerlauf aller Pakete fand zwei weitere (`TestClockStep`, `TestServeOnAndHost`). Danach bestehen die drei betroffenen Pakete je 10 parallele Dauerläufe. `TestCLIExitCodes` und `TestCLIBreakingExitCodes` in `internal/migrate` scheitern nur bei `-count` über 1, weil ein Test eine Migration in der globalen Liste hinterlässt; `make test` betrifft das nicht.
+- **Neuinstallation** mit Docker aus dem Release-Archiv (systemd-Container, Debian 13 arm64, Podman): alles läuft, keine fehlgeschlagene Unit, SSSD-Einstellung gesetzt.
+- **Update von v0.3.4** mit aktivem Beispiel-Plugin ohne `--force` in 14 s: Einstellung kommt dazu, Plugin läuft. `--rollback` auf v0.3.4 und erneutes Update laufen; die SSSD-Einstellung bleibt beim Rollback stehen, das stört v0.3.4 nicht.
+- Nicht geprüft: das Release-Archiv auf einem Pi und ein GitHub-Release mit Assets (es gibt nur den Tag).
