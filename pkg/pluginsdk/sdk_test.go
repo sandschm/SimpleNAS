@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"simplenas/pkg/pluginapi"
 )
@@ -240,6 +241,10 @@ func TestServeOnAndHost(t *testing.T) {
 	// the plugin socket serves the protocol
 	c := unixClient(env.Socket)
 	r, err := c.Get("http://plugin/v1/manifest")
+	for i := 0; err != nil && i < 100; i++ { // ServeOn may not listen yet
+		time.Sleep(20 * time.Millisecond)
+		r, err = c.Get("http://plugin/v1/manifest")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

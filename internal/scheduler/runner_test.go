@@ -128,8 +128,13 @@ func TestOverlappingTriggerSkipped(t *testing.T) {
 		t.Fatalf("running schedule: %+v", got.LastRun)
 	}
 	runningID := got.LastRun.ID
-	runs := finishedRuns(t, s, sc.ID)
-	if len(runs) != 1 || runs[0].OK != nil || len(runs[0].Log) != 1 || runs[0].Log[0] != "started" {
+	// The run counts as running before its handler writes the first line.
+	var runs []Run
+	waitFor(t, "first log line", func() bool {
+		runs = finishedRuns(t, s, sc.ID)
+		return len(runs) == 1 && len(runs[0].Log) > 0
+	})
+	if runs[0].OK != nil || len(runs[0].Log) != 1 || runs[0].Log[0] != "started" {
 		t.Fatalf("live log of the active run not reported: %+v", runs)
 	}
 	if _, err := s.RunNow(sc.ID); !errors.Is(err, ErrRunning) {
@@ -483,9 +488,11 @@ func TestClockStep(t *testing.T) {
 	clk.Advance(clockRecheck)
 	waitFor(t, "run after the clock step", func() bool { return calls.Load() == 1 })
 	want := testStart.Add(step + 4*time.Hour)
+	// Wait for the end of the run too: were it still active at the next due
+	// time, the scheduler would rightly skip that one.
 	waitFor(t, "NextRun after the step", func() bool {
 		got, _ := s.Get(sc.ID)
-		return got.NextRun != nil && got.NextRun.Equal(want)
+		return !got.Running && got.NextRun != nil && got.NextRun.Equal(want)
 	})
 	// and the loop waits for that, measured from the new time
 	clk.awaitWaiterAt(t, want)
