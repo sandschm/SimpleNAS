@@ -1120,9 +1120,12 @@ func TestCrashRestartAndGiveUp(t *testing.T) {
 	// one crash so far; crashes 2..5 within the window make the supervisor give up
 	for total := 1; total < crashLimit; total++ {
 		waitFor(t, "running", func() bool { return r.view("example").State == StateRunning })
+		// Read the counter first: the restart can be faster than this goroutine.
+		r.launcher.mu.Lock()
+		n := r.launcher.starts
+		r.launcher.mu.Unlock()
 		r.launcher.crashLast()
 		if total+1 < crashLimit {
-			n := r.launcher.starts
 			waitFor(t, "restart", func() bool {
 				r.launcher.mu.Lock()
 				defer r.launcher.mu.Unlock()
